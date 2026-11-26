@@ -1,0 +1,14 @@
+@import "tailwindcss";
+
+.score-svg-container svg {
+  width: 100%;
+  height: auto;
+  max-height: 240px;
+  display: block;
+}
+
+.score-svg-full svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@musescore-vcs/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "msvcs": "./dist/bin.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "cli": "tsx src/bin.ts"
+  },
+  "dependencies": {
+    "@musescore-vcs/core": "0.1.0"
+  }
+}

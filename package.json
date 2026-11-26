@@ -1,0 +1,23 @@
+{
+  "name": "musescore-vcs",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Git-backed semantic version control and visual merge conflict resolver for MuseScore Studio (.mscz / .mscx)",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@musescore-vcs/core && npm run build --workspace=@musescore-vcs/cli && npm run build --workspace=@musescore-vcs/web",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "dev:web": "npm run dev --workspace=@musescore-vcs/web",
+    "cli": "npm run cli --workspace=@musescore-vcs/cli --"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
