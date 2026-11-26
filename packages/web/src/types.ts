@@ -36,6 +36,32 @@ export interface MergeConflict {
   warnings: string[];
 }
 
+export interface StaffBand {
+  top: number;
+  bottom: number;
+}
+
+export interface MeasureBox {
+  measureIndex: number;
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  staffBands: StaffBand[];
+}
+
+export interface RenderedPage {
+  page: number;
+  viewBox: { x: number; y: number; width: number; height: number };
+  svg: string;
+}
+
+export interface RenderedScoreLayout {
+  pages: RenderedPage[];
+  measures: MeasureBox[];
+}
+
 export interface MergeSessionState {
   scoreName: string;
   oursLabel: string;

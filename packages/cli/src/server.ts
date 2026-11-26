@@ -9,7 +9,11 @@ import {
   type ConflictResolutionMap,
   type MergeResult,
 } from '@musescore-vcs/core';
-import { findMuseScoreBinary, renderMscxToSvg } from './musescore.js';
+import {
+  findMuseScoreBinary,
+  renderMscxToSvg,
+  renderScoreWithLayout,
+} from './musescore.js';
 
 export interface MergeSession {
   scoreName: string;
@@ -124,6 +128,42 @@ export async function startResolverServer(
           remainingConflicts: preview.conflicts.length,
           status: preview.status,
         });
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/layout' && req.method === 'GET') {
+        const version = reqUrl.searchParams.get('version') ?? 'merged';
+        const previewConflictId = reqUrl.searchParams.get('previewConflictId');
+        const previewChoice = reqUrl.searchParams.get('previewChoice') as
+          | 'ours'
+          | 'theirs'
+          | 'base'
+          | null;
+
+        let sourceMscx: string;
+        if (version === 'base') sourceMscx = session.baseMscx;
+        else if (version === 'ours') sourceMscx = session.oursMscx;
+        else if (version === 'theirs') sourceMscx = session.theirsMscx;
+        else if (version === 'merged') {
+          const effectiveResolutions: ConflictResolutionMap = {
+            ...session.resolutions,
+            ...(previewConflictId && previewChoice
+              ? { [previewConflictId]: previewChoice }
+              : {}),
+          };
+          sourceMscx = mergeScores(
+            session.baseMscx,
+            session.oursMscx,
+            session.theirsMscx,
+            effectiveResolutions
+          ).mergedMscx;
+        } else {
+          sendJson(res, 400, { error: `Unknown version: ${version}` });
+          return;
+        }
+
+        const layout = await renderScoreWithLayout(sourceMscx);
+        sendJson(res, 200, layout);
         return;
       }
 

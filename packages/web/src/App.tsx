@@ -4,21 +4,27 @@ import {
   Check,
   CheckCircle2,
   Code2,
+  Columns2,
   Eye,
   FileMusic,
   GitBranch,
   GitMerge,
   Layers,
+  MapPin,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { ScoreSvg } from './components/ScoreSvg.tsx';
+import { InteractiveScoreCanvas } from './components/InteractiveScoreCanvas.tsx';
 import type { ConflictChoice, MergeConflict, MergeSessionState } from './types.ts';
 
 export default function App() {
   const [state, setState] = useState<MergeSessionState | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'resolve' | 'preview'>('resolve');
-  const [contextBars, setContextBars] = useState<number>(0);
+  const [viewMode, setViewMode] = useState<'canvas' | 'side-by-side'>('canvas');
+  const [contextBars, setContextBars] = useState<number>(2);
+  const [showAutoMerged, setShowAutoMerged] = useState<boolean>(true);
+  const [previewChoice, setPreviewChoice] = useState<ConflictChoice | null>(null);
   const [showXml, setShowXml] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -29,7 +35,7 @@ export default function App() {
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
       const data = (await res.json()) as MergeSessionState;
       setState(data);
-      setSelectedId((prev) => prev ?? data.conflicts[0]?.id ?? null);
+      setSelectedId((prev) => prev ?? data.conflicts.find((c) => c.kind === 'measure')?.id ?? data.conflicts[0]?.id ?? null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to connect to merge server');
     }
@@ -40,7 +46,7 @@ export default function App() {
   }, [loadState]);
 
   const selectedConflict: MergeConflict | undefined = useMemo(
-    () => state?.conflicts.find((c) => c.id === selectedId) ?? state?.conflicts[0],
+    () => state?.conflicts.find((c) => c.id === selectedId),
     [state, selectedId]
   );
 
@@ -51,8 +57,14 @@ export default function App() {
 
   const allResolved = Boolean(state && resolvedCount === state.conflicts.length);
 
+  function selectConflict(id: string | null) {
+    setSelectedId(id);
+    setPreviewChoice(null);
+  }
+
   async function choose(conflictId: string, choice: ConflictChoice) {
     if (!state) return;
+    setPreviewChoice(null);
     const nextResolutions = { ...state.resolutions, [conflictId]: choice };
     setState({
       ...state,
@@ -65,14 +77,6 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ resolutions: { [conflictId]: choice } }),
     });
-
-    // Advance automatically to next unresolved conflict if available
-    const nextUnresolved = state.conflicts.find(
-      (c) => c.id !== conflictId && !nextResolutions[c.id]
-    );
-    if (nextUnresolved) {
-      setSelectedId(nextUnresolved.id);
-    }
   }
 
   async function finalizeMerge() {
@@ -114,7 +118,7 @@ export default function App() {
   return (
     <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
       {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 bg-slate-900/80 px-6 py-3.5 backdrop-blur">
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 bg-slate-900/90 px-6 py-3.5 backdrop-blur">
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-400 ring-1 ring-indigo-500/40">
             <GitMerge className="h-5 w-5" />
@@ -130,7 +134,7 @@ export default function App() {
               {state.museScoreAvailable && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
                   <Sparkles className="h-3 w-3" />
-                  Live MuseScore 4 Engraving
+                  Local MuseScore 4 Engine
                 </span>
               )}
             </div>
@@ -151,25 +155,26 @@ export default function App() {
         <div className="flex items-center gap-3">
           <div className="flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
             <button
-              onClick={() => setActiveTab('resolve')}
-              className={`rounded-md px-3 py-1.5 font-medium transition ${
-                activeTab === 'resolve'
+              onClick={() => setViewMode('canvas')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
+                viewMode === 'canvas'
                   ? 'bg-slate-800 text-white'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              Resolve Conflicts ({resolvedCount}/{state.conflicts.length})
+              <MapPin className="h-3.5 w-3.5" />
+              Full Score Overlay
             </button>
             <button
-              onClick={() => setActiveTab('preview')}
+              onClick={() => setViewMode('side-by-side')}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
-                activeTab === 'preview'
+                viewMode === 'side-by-side'
                   ? 'bg-slate-800 text-white'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Eye className="h-3.5 w-3.5" />
-              Full Merged Preview
+              <Columns2 className="h-3.5 w-3.5" />
+              Side-by-Side Diff
             </button>
           </div>
 
@@ -193,7 +198,7 @@ export default function App() {
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-emerald-400" />
             <span>
-              Merged score exported cleanly! Open in MuseScore Studio:{' '}
+              Merged score exported! Open in MuseScore Studio:{' '}
               <code className="rounded bg-emerald-900/60 px-1.5 py-0.5 font-mono text-emerald-100">
                 {state.savedOutputPath}
               </code>
@@ -208,15 +213,15 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Split View */}
+      {/* Main Split Layout */}
       <div className="flex flex-1 overflow-hidden">
         {/* Left Sidebar */}
-        <aside className="flex w-80 shrink-0 flex-col border-r border-slate-800 bg-slate-900/40">
+        <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-slate-900/40">
           <div className="border-b border-slate-800 p-4">
             <div className="flex items-center justify-between text-xs font-medium text-slate-300">
-              <span>Conflicts</span>
+              <span>Merge Progress</span>
               <span>
-                {resolvedCount} of {state.conflicts.length} resolved
+                {resolvedCount} / {state.conflicts.length} resolved
               </span>
             </div>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
@@ -231,24 +236,36 @@ export default function App() {
                 }}
               />
             </div>
+
+            {viewMode === 'canvas' && (
+              <label className="mt-3 flex cursor-pointer items-center gap-2 text-[11px] text-slate-400">
+                <input
+                  type="checkbox"
+                  checked={showAutoMerged}
+                  onChange={(e) => setShowAutoMerged(e.target.checked)}
+                  className="rounded border-slate-700 bg-slate-800 accent-emerald-500"
+                />
+                Highlight auto-merged measures (green)
+              </label>
+            )}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3 space-y-6">
+          <div className="flex-1 space-y-6 overflow-y-auto p-3">
             {/* Conflict Items */}
             <div className="space-y-1.5">
+              <div className="px-1 text-[11px] font-semibold uppercase tracking-wider text-amber-400/90">
+                Needs Resolution ({state.conflicts.length})
+              </div>
               {state.conflicts.map((conflict) => {
                 const choice = state.resolutions[conflict.id];
-                const isSelected = selectedConflict?.id === conflict.id && activeTab === 'resolve';
+                const isSelected = selectedConflict?.id === conflict.id;
                 return (
                   <button
                     key={conflict.id}
-                    onClick={() => {
-                      setSelectedId(conflict.id);
-                      setActiveTab('resolve');
-                    }}
+                    onClick={() => selectConflict(conflict.id)}
                     className={`w-full rounded-lg border p-3 text-left transition ${
                       isSelected
-                        ? 'border-indigo-500/60 bg-indigo-500/10'
+                        ? 'border-indigo-500/70 bg-indigo-500/15'
                         : 'border-slate-800/80 bg-slate-900/60 hover:border-slate-700'
                     }`}
                   >
@@ -294,12 +311,10 @@ export default function App() {
                     key={item.id}
                     className="rounded-lg border border-slate-800/70 bg-slate-900/40 px-3 py-2 text-[11px]"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
-                        <Check className="h-3 w-3" />
-                        {item.kind === 'voice' ? 'Disjoint Voices' : item.source}
-                      </span>
-                    </div>
+                    <span className="inline-flex items-center gap-1 font-medium text-emerald-300">
+                      <Check className="h-3 w-3" />
+                      {item.kind === 'voice' ? 'Disjoint Voices' : item.source}
+                    </span>
                     <p className="mt-0.5 text-slate-400">{item.summary}</p>
                   </div>
                 ))}
@@ -308,29 +323,51 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Right Main Panel */}
+        {/* Center Workspace */}
         <main className="flex-1 overflow-y-auto p-6">
-          {activeTab === 'preview' ? (
-            <div className="mx-auto max-w-4xl space-y-4">
-              <div className="flex items-center justify-between">
+          {viewMode === 'canvas' ? (
+            <div className="mx-auto max-w-5xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-semibold text-white">Full Merged Score Preview</h2>
+                  <h2 className="text-base font-semibold text-white">
+                    Full Score — Click Any Highlighted Measure to Resolve
+                  </h2>
                   <p className="text-xs text-slate-400">
-                    Live rendering of all auto-merged edits + your current conflict selections
-                    (unresolved conflicts temporarily show Ours).
+                    Amber boxes mark conflicting measures in full musical context. Click a region to
+                    compare incoming changes and preview or accept them directly on the score.
                   </p>
                 </div>
+                <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-amber-500/80" />
+                    Conflict
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500/60" />
+                    Auto-merged / Theirs
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-sm bg-indigo-500/70" />
+                    Ours
+                  </span>
+                </div>
               </div>
-              <ScoreSvg
-                version="merged"
-                fullPage
+
+              <InteractiveScoreCanvas
+                staves={state.staves}
+                conflicts={state.conflicts}
+                autoMerged={state.autoMerged}
+                resolutions={state.resolutions}
+                selectedConflictId={selectedConflict?.id ?? null}
+                previewChoice={previewChoice}
+                showAutoMerged={showAutoMerged}
                 museScoreAvailable={state.museScoreAvailable}
-                refreshKey={JSON.stringify(state.resolutions)}
+                onSelectConflict={(id) => selectConflict(id)}
               />
             </div>
           ) : selectedConflict ? (
+            /* Full Side-by-Side Diff Mode with configurable ±1/±2/±4 measure context */
             <div className="mx-auto max-w-5xl space-y-5">
-              {/* Conflict Header & Controls */}
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h2 className="text-lg font-semibold text-white">
@@ -344,22 +381,19 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   {selectedConflict.kind === 'measure' && (
                     <div className="flex items-center rounded-lg border border-slate-800 bg-slate-900 p-0.5 text-xs">
-                      <button
-                        onClick={() => setContextBars(0)}
-                        className={`rounded px-2.5 py-1 ${
-                          contextBars === 0 ? 'bg-slate-700 text-white' : 'text-slate-400'
-                        }`}
-                      >
-                        Measure only
-                      </button>
-                      <button
-                        onClick={() => setContextBars(1)}
-                        className={`rounded px-2.5 py-1 ${
-                          contextBars === 1 ? 'bg-slate-700 text-white' : 'text-slate-400'
-                        }`}
-                      >
-                        ±1 bar context
-                      </button>
+                      {[0, 1, 2, 4].map((bars) => (
+                        <button
+                          key={bars}
+                          onClick={() => setContextBars(bars)}
+                          className={`rounded px-2.5 py-1 ${
+                            contextBars === bars
+                              ? 'bg-slate-700 text-white'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {bars === 0 ? 'Bar only' : `±${bars} bars`}
+                        </button>
+                      ))}
                     </div>
                   )}
 
@@ -372,7 +406,7 @@ export default function App() {
                     }`}
                   >
                     <Code2 className="h-3.5 w-3.5" />
-                    {showXml ? 'Hide XML' : 'Inspect XML'}
+                    {showXml ? 'Hide XML' : 'XML'}
                   </button>
                 </div>
               </div>
@@ -388,7 +422,6 @@ export default function App() {
                 </div>
               )}
 
-              {/* Side-by-Side Ours vs Theirs Cards */}
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                 {/* OURS */}
                 <div
@@ -401,7 +434,7 @@ export default function App() {
                   <div className="mb-3 flex items-center justify-between">
                     <div>
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-indigo-400">
-                        Ours (Current)
+                        Current (Ours)
                       </span>
                       <div className="text-sm font-medium text-white">{state.oursLabel}</div>
                     </div>
@@ -414,7 +447,7 @@ export default function App() {
                       }`}
                     >
                       <Check className="h-3.5 w-3.5" />
-                      {currentChoice === 'ours' ? 'Selected Ours' : 'Keep Ours'}
+                      {currentChoice === 'ours' ? 'Kept Ours' : 'Keep Current'}
                     </button>
                   </div>
 
@@ -435,7 +468,6 @@ export default function App() {
                   <div className="mt-3 rounded-lg bg-slate-950/80 px-3 py-2 font-mono text-xs text-slate-300">
                     {selectedConflict.oursSummary}
                   </div>
-
                   {showXml && (
                     <pre className="mt-3 max-h-48 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-slate-400">
                       {selectedConflict.oursXml}
@@ -454,7 +486,7 @@ export default function App() {
                   <div className="mb-3 flex items-center justify-between">
                     <div>
                       <span className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-                        Theirs (Incoming)
+                        Incoming (Theirs)
                       </span>
                       <div className="text-sm font-medium text-white">{state.theirsLabel}</div>
                     </div>
@@ -467,7 +499,7 @@ export default function App() {
                       }`}
                     >
                       <Check className="h-3.5 w-3.5" />
-                      {currentChoice === 'theirs' ? 'Selected Theirs' : 'Keep Theirs'}
+                      {currentChoice === 'theirs' ? 'Accepted Theirs' : 'Accept Incoming'}
                     </button>
                   </div>
 
@@ -488,7 +520,6 @@ export default function App() {
                   <div className="mt-3 rounded-lg bg-slate-950/80 px-3 py-2 font-mono text-xs text-slate-300">
                     {selectedConflict.theirsSummary}
                   </div>
-
                   {showXml && (
                     <pre className="mt-3 max-h-48 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-slate-400">
                       {selectedConflict.theirsXml}
@@ -497,23 +528,12 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Common Ancestor (Base) */}
-              <div
-                className={`rounded-xl border p-4 transition ${
-                  currentChoice === 'base'
-                    ? 'border-slate-400 bg-slate-800/40 ring-2 ring-slate-500/30'
-                    : 'border-slate-800/80 bg-slate-900/40'
-                }`}
-              >
+              {/* Base Ancestor */}
+              <div className="rounded-xl border border-slate-800/80 bg-slate-900/40 p-4">
                 <div className="mb-3 flex items-center justify-between">
-                  <div>
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      Common Ancestor (Base)
-                    </span>
-                    <div className="text-xs text-slate-400">
-                      Original version before both branches diverged
-                    </div>
-                  </div>
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Common Ancestor (Base)
+                  </span>
                   <button
                     onClick={() => choose(selectedConflict.id, 'base')}
                     className={`rounded-lg px-3 py-1.5 text-xs font-medium transition ${
@@ -522,10 +542,9 @@ export default function App() {
                         : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                     }`}
                   >
-                    {currentChoice === 'base' ? 'Reverted to Base' : 'Revert to Base'}
+                    Revert to Base
                   </button>
                 </div>
-
                 <div className="grid grid-cols-1 items-center gap-4 lg:grid-cols-2">
                   {selectedConflict.kind === 'measure' ? (
                     <ScoreSvg
@@ -546,12 +565,195 @@ export default function App() {
                 </div>
               </div>
             </div>
-          ) : (
-            <div className="flex h-full items-center justify-center text-slate-400">
-              No conflicts remaining! Click "Finalize & Export .mscz" above.
-            </div>
-          )}
+          ) : null}
         </main>
+
+        {/* Right Contextual Inspector Drawer (when in Full Score Overlay mode & a conflict is clicked) */}
+        {viewMode === 'canvas' && selectedConflict && (
+          <aside className="flex w-[420px] shrink-0 flex-col border-l border-slate-800 bg-slate-900/90">
+            <div className="flex items-start justify-between border-b border-slate-800 p-4">
+              <div>
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-400">
+                  Selected Conflict
+                </span>
+                <h3 className="text-sm font-semibold text-white">
+                  {selectedConflict.kind === 'measure'
+                    ? `${selectedConflict.staffName} — Measure ${selectedConflict.measureNumber}`
+                    : `Metadata — ${selectedConflict.metaKey}`}
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  {selectedConflict.description}
+                </p>
+              </div>
+              <button
+                onClick={() => selectConflict(null)}
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                title="Close inspector"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-4">
+              {/* Context Bars Selector */}
+              {selectedConflict.kind === 'measure' && (
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">Excerpt Context</span>
+                  <div className="flex rounded-md border border-slate-800 bg-slate-950 p-0.5">
+                    {[1, 2, 4].map((bars) => (
+                      <button
+                        key={bars}
+                        onClick={() => setContextBars(bars)}
+                        className={`rounded px-2 py-0.5 text-[11px] ${
+                          contextBars === bars
+                            ? 'bg-slate-700 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        ±{bars} bars
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Live In-Place Full-Score Preview Toggle */}
+              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
+                <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
+                  <Eye className="h-3.5 w-3.5 text-indigo-400" />
+                  Preview live in full score on the left:
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                  {(['ours', 'theirs', 'base'] as ConflictChoice[]).map((opt) => (
+                    <button
+                      key={opt}
+                      onClick={() => setPreviewChoice((cur) => (cur === opt ? null : opt))}
+                      className={`rounded-md py-1 font-medium capitalize transition ${
+                        previewChoice === opt
+                          ? 'bg-indigo-500 text-white'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {opt === 'theirs' ? 'Incoming' : opt === 'ours' ? 'Current' : 'Base'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Proposed Incoming (Theirs) */}
+              <div
+                className={`rounded-xl border p-3 ${
+                  currentChoice === 'theirs'
+                    ? 'border-emerald-400 bg-emerald-950/30'
+                    : 'border-emerald-500/30 bg-slate-950/60'
+                }`}
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
+                      Proposed Incoming
+                    </div>
+                    <div className="text-xs font-medium text-white">{state.theirsLabel}</div>
+                  </div>
+                  <button
+                    onClick={() => choose(selectedConflict.id, 'theirs')}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      currentChoice === 'theirs'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500 hover:text-slate-950'
+                    }`}
+                  >
+                    {currentChoice === 'theirs' ? 'Accepted ✓' : 'Accept Incoming'}
+                  </button>
+                </div>
+
+                {selectedConflict.kind === 'measure' ? (
+                  <ScoreSvg
+                    version="theirs"
+                    staffId={selectedConflict.staffId}
+                    measureIndex={selectedConflict.measureIndex}
+                    context={contextBars}
+                    museScoreAvailable={state.museScoreAvailable}
+                  />
+                ) : (
+                  <div className="rounded bg-slate-900 p-3 text-sm font-semibold text-emerald-200">
+                    {selectedConflict.theirsSummary}
+                  </div>
+                )}
+                <div className="mt-2 rounded bg-slate-900/90 px-2.5 py-1.5 font-mono text-[11px] text-slate-300">
+                  {selectedConflict.theirsSummary}
+                </div>
+              </div>
+
+              {/* Current (Ours) */}
+              <div
+                className={`rounded-xl border p-3 ${
+                  currentChoice === 'ours'
+                    ? 'border-indigo-400 bg-indigo-950/30'
+                    : 'border-slate-800 bg-slate-950/60'
+                }`}
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-400">
+                      Current Branch
+                    </div>
+                    <div className="text-xs font-medium text-white">{state.oursLabel}</div>
+                  </div>
+                  <button
+                    onClick={() => choose(selectedConflict.id, 'ours')}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      currentChoice === 'ours'
+                        ? 'bg-indigo-500 text-white'
+                        : 'bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500 hover:text-white'
+                    }`}
+                  >
+                    {currentChoice === 'ours' ? 'Kept Current ✓' : 'Keep Current'}
+                  </button>
+                </div>
+
+                {selectedConflict.kind === 'measure' ? (
+                  <ScoreSvg
+                    version="ours"
+                    staffId={selectedConflict.staffId}
+                    measureIndex={selectedConflict.measureIndex}
+                    context={contextBars}
+                    museScoreAvailable={state.museScoreAvailable}
+                  />
+                ) : (
+                  <div className="rounded bg-slate-900 p-3 text-sm font-semibold text-indigo-200">
+                    {selectedConflict.oursSummary}
+                  </div>
+                )}
+                <div className="mt-2 rounded bg-slate-900/90 px-2.5 py-1.5 font-mono text-[11px] text-slate-300">
+                  {selectedConflict.oursSummary}
+                </div>
+              </div>
+
+              {/* Base Ancestor */}
+              <div className="rounded-xl border border-slate-800/80 bg-slate-950/40 p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Original Base
+                  </span>
+                  <button
+                    onClick={() => choose(selectedConflict.id, 'base')}
+                    className={`rounded px-2.5 py-1 text-[11px] font-medium transition ${
+                      currentChoice === 'base'
+                        ? 'bg-slate-200 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {currentChoice === 'base' ? 'Reverted ✓' : 'Revert to Base'}
+                  </button>
+                </div>
+                <div className="rounded bg-slate-900/90 px-2.5 py-1.5 font-mono text-[11px] text-slate-400">
+                  {selectedConflict.baseSummary}
+                </div>
+              </div>
+            </div>
+          </aside>
+        )}
       </div>
     </div>
   );
