@@ -1,5 +1,11 @@
 export type ConflictChoice = 'ours' | 'theirs' | 'base';
 
+export type ReviewChangeType =
+  | 'ours-only'
+  | 'theirs-only'
+  | 'both-identical'
+  | 'conflict';
+
 export interface StaffInfo {
   id: string;
   partName: string;
@@ -7,21 +13,10 @@ export interface StaffInfo {
   displayName: string;
 }
 
-export interface AutoMergedChange {
-  id: string;
-  source: 'ours' | 'theirs' | 'both-identical';
-  kind: 'measure' | 'voice' | 'text' | 'metadata';
-  staffId?: string;
-  staffName?: string;
-  measureIndex?: number;
-  measureNumber?: number;
-  textStyle?: string;
-  summary: string;
-}
-
 export interface MergeConflict {
   id: string;
   kind: 'measure' | 'text' | 'metadata';
+  changeType: ReviewChangeType;
   staffId?: string;
   staffName?: string;
   measureIndex?: number;
@@ -82,7 +77,6 @@ export interface MergeSessionState {
   museScoreBin: string | null;
   staves: StaffInfo[];
   measureCount: number;
-  autoMerged: AutoMergedChange[];
   conflicts: MergeConflict[];
   warnings: string[];
   resolutions: Record<string, ConflictChoice>;

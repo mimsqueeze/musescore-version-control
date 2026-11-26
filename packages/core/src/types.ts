@@ -59,9 +59,17 @@ export interface ScoreDiffResult {
 
 export type ConflictChoice = 'ours' | 'theirs' | 'base';
 
+export type ReviewChangeType =
+  | 'ours-only'
+  | 'theirs-only'
+  | 'both-identical'
+  | 'conflict';
+
 export interface MergeConflict {
   id: string;
   kind: 'measure' | 'text' | 'metadata';
+  /** Whether only one collaborator changed this item or both changed it (3-way conflict) */
+  changeType: ReviewChangeType;
   staffId?: string;
   staffName?: string;
   measureIndex?: number;
@@ -78,23 +86,11 @@ export interface MergeConflict {
   warnings: string[];
 }
 
-export interface AutoMergedChange {
-  id: string;
-  source: 'ours' | 'theirs' | 'both-identical';
-  kind: 'measure' | 'voice' | 'text' | 'metadata';
-  staffId?: string;
-  staffName?: string;
-  measureIndex?: number;
-  measureNumber?: number;
-  textStyle?: string;
-  summary: string;
-}
-
 export interface MergeResult {
-  status: 'clean' | 'conflicts';
-  /** Final merged MSCX (if conflicts exist, unresolved conflicts default to ours until resolved) */
+  status: 'clean' | 'pending-review';
+  /** Merged MSCX starting from Base with all explicit resolutions applied */
   mergedMscx: string;
-  autoMerged: AutoMergedChange[];
+  /** Every proposed change requiring manual review (1-sided or 3-way conflict) */
   conflicts: MergeConflict[];
   warnings: string[];
   staves: StaffInfo[];

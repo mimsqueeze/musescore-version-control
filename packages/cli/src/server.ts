@@ -99,7 +99,6 @@ export async function startResolverServer(
           museScoreBin,
           staves: initialAnalysis.staves,
           measureCount: initialAnalysis.measureCount,
-          autoMerged: initialAnalysis.autoMerged,
           conflicts: initialAnalysis.conflicts,
           warnings: initialAnalysis.warnings,
           resolutions: session.resolutions,
@@ -261,6 +260,11 @@ export async function startResolverServer(
           ok: true,
           outputPath: writtenPath,
         });
+        return;
+      }
+
+      if (reqUrl.pathname.startsWith('/api/')) {
+        sendJson(res, 404, { error: `Unknown API route: ${reqUrl.pathname}` });
         return;
       }
 

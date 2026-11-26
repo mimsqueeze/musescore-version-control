@@ -101,7 +101,7 @@ describe('musescore-vcs core', () => {
     expect(Buffer.from(pack1).equals(Buffer.from(pack2))).toBe(true);
   });
 
-  it('ignores volatile <eid> churn when computing semantic diffs', () => {
+  it('ignores volatile <eid> churn when computing semantic diffs and merges', () => {
     const base = makeScore({
       violinMeasures: [measure(quarterNote(60, 14, 'eid-1'), true)],
       celloMeasures: [measure(wholeRest, true)],
@@ -114,9 +114,13 @@ describe('musescore-vcs core', () => {
     const diff = diffScores(base, sameNotesDifferentEid);
     expect(diff.measureChanges).toHaveLength(0);
     expect(diff.metadataChanges).toHaveLength(0);
+
+    const merge = mergeScores(base, sameNotesDifferentEid, base);
+    expect(merge.status).toBe('clean');
+    expect(merge.conflicts).toHaveLength(0);
   });
 
-  it('cleanly auto-merges non-overlapping edits across different staves and measures', () => {
+  it('surfaces non-overlapping edits for manual review instead of auto-merging', () => {
     const base = makeScore({
       violinMeasures: [measure(wholeRest, true), measure(wholeRest)],
       celloMeasures: [measure(wholeRest, true), measure(wholeRest)],
@@ -145,40 +149,27 @@ describe('musescore-vcs core', () => {
       ],
     });
 
-    const result = mergeScores(base, ours, theirs);
-    expect(result.status).toBe('clean');
-    expect(result.conflicts).toHaveLength(0);
-    expect(result.autoMerged).toHaveLength(2);
-    expect(result.mergedMscx).toContain('<pitch>72</pitch>');
-    expect(result.mergedMscx).toContain('<pitch>48</pitch>');
+    const pending = mergeScores(base, ours, theirs);
+    expect(pending.status).toBe('pending-review');
+    expect(pending.conflicts.map((c) => ({ id: c.id, type: c.changeType }))).toEqual([
+      { id: 'staff-1:m-1', type: 'ours-only' },
+      { id: 'staff-2:m-2', type: 'theirs-only' },
+    ]);
+    // Before manual approval, mergedMscx stays at Base
+    expect(pending.mergedMscx).not.toContain('<pitch>72</pitch>');
+    expect(pending.mergedMscx).not.toContain('<pitch>48</pitch>');
+
+    // Manually accept Alice's Violin m.1 and reject Bob's Cello m.2 (keep Base)
+    const reviewed = mergeScores(base, ours, theirs, {
+      'staff-1:m-1': 'ours',
+      'staff-2:m-2': 'base',
+    });
+    expect(reviewed.status).toBe('clean');
+    expect(reviewed.mergedMscx).toContain('<pitch>72</pitch>');
+    expect(reviewed.mergedMscx).not.toContain('<pitch>48</pitch>');
   });
 
-  it('auto-merges disjoint voices within the same measure', () => {
-    const multiVoiceMeasure = (v1: string, v2: string) =>
-      `<Measure><voice>${v1}</voice><voice>${v2}</voice></Measure>`;
-
-    const base = makeScore({
-      violinMeasures: [multiVoiceMeasure(quarterNote(60, 14), quarterNote(55, 15))],
-      celloMeasures: [measure(wholeRest)],
-    });
-    const ours = makeScore({
-      violinMeasures: [multiVoiceMeasure(quarterNote(64, 18), quarterNote(55, 15))],
-      celloMeasures: [measure(wholeRest)],
-    });
-    const theirs = makeScore({
-      violinMeasures: [multiVoiceMeasure(quarterNote(60, 14), quarterNote(52, 18))],
-      celloMeasures: [measure(wholeRest)],
-    });
-
-    const result = mergeScores(base, ours, theirs);
-    expect(result.status).toBe('clean');
-    expect(result.conflicts).toHaveLength(0);
-    expect(result.autoMerged.some((a) => a.kind === 'voice')).toBe(true);
-    expect(result.mergedMscx).toContain('<pitch>64</pitch>');
-    expect(result.mergedMscx).toContain('<pitch>52</pitch>');
-  });
-
-  it('detects overlapping measure conflicts and applies resolutions cleanly', () => {
+  it('supports 3-way choice (base, ours, theirs) when both branches edit the same measure', () => {
     const base = makeScore({
       title: 'Original Title',
       violinMeasures: [measure(quarterNote(60, 14), true)],
@@ -196,19 +187,27 @@ describe('musescore-vcs core', () => {
     });
 
     const unresolved = mergeScores(base, ours, theirs);
-    expect(unresolved.status).toBe('conflicts');
-    expect(unresolved.conflicts.map((c) => c.id)).toEqual([
-      'metadata:workTitle',
-      'staff-1:m-1',
+    expect(unresolved.status).toBe('pending-review');
+    expect(unresolved.conflicts.map((c) => ({ id: c.id, type: c.changeType }))).toEqual([
+      { id: 'metadata:workTitle', type: 'conflict' },
+      { id: 'staff-1:m-1', type: 'conflict' },
     ]);
 
-    const resolved = mergeScores(base, ours, theirs, {
+    const choseBase = mergeScores(base, ours, theirs, {
+      'metadata:workTitle': 'base',
+      'staff-1:m-1': 'base',
+    });
+    expect(choseBase.status).toBe('clean');
+    expect(choseBase.mergedMscx).toContain('<pitch>60</pitch>');
+    expect(choseBase.mergedMscx).toContain('>Original Title</metaTag>');
+
+    const choseMixed = mergeScores(base, ours, theirs, {
       'metadata:workTitle': 'ours',
       'staff-1:m-1': 'theirs',
     });
-    expect(resolved.status).toBe('clean');
-    expect(resolved.mergedMscx).toContain('>Alice Version</metaTag>');
-    expect(resolved.mergedMscx).toContain('<pitch>65</pitch>');
+    expect(choseMixed.status).toBe('clean');
+    expect(choseMixed.mergedMscx).toContain('>Alice Version</metaTag>');
+    expect(choseMixed.mergedMscx).toContain('<pitch>65</pitch>');
   });
 
   it('builds a valid isolated measure excerpt carrying forward key/time signatures', () => {
@@ -238,7 +237,7 @@ describe('musescore-vcs core', () => {
     expect(formatXml(excerpt)).toContain('<?xml version="1.0" encoding="UTF-8"?>');
   });
 
-  it('3-way merges engraved <VBox> header text and keeps <metaTag> synced', () => {
+  it('manually merges engraved <VBox> header text and keeps <metaTag> synced', () => {
     const withVBox = (title: string, composer: string) => `<?xml version="1.0" encoding="UTF-8"?>
 <museScore version="4.70">
   <Score>
@@ -261,14 +260,18 @@ describe('musescore-vcs core', () => {
     const ours = withVBox('Alice Title', 'Alice & Bob');
     const theirs = withVBox('Bob Title', 'Unknown');
 
-    // Composer auto-merges from ours; Title conflicts once as text:title
-    const unresolved = mergeScores(base, ours, theirs);
-    expect(unresolved.status).toBe('conflicts');
-    expect(unresolved.conflicts.map((c) => c.id)).toEqual(['text:title']);
-    expect(unresolved.autoMerged.some((a) => a.id === 'text:composer')).toBe(true);
+    // Both Title (3-way conflict) and Composer (ours-only) require manual review
+    const pending = mergeScores(base, ours, theirs);
+    expect(pending.status).toBe('pending-review');
+    expect(pending.conflicts.map((c) => ({ id: c.id, type: c.changeType }))).toEqual([
+      { id: 'text:title', type: 'conflict' },
+      { id: 'text:composer', type: 'ours-only' },
+    ]);
 
-    // Resolving text:title -> theirs updates BOTH engraved <VBox><Text> and <metaTag name="workTitle">
-    const resolved = mergeScores(base, ours, theirs, { 'text:title': 'theirs' });
+    const resolved = mergeScores(base, ours, theirs, {
+      'text:title': 'theirs',
+      'text:composer': 'ours',
+    });
     expect(resolved.status).toBe('clean');
     expect(resolved.mergedMscx).toContain('<text>Bob Title</text>');
     expect(resolved.mergedMscx).toContain('<metaTag name="workTitle">Bob Title</metaTag>');

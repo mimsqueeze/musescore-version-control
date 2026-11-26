@@ -122,25 +122,15 @@ async function main(): Promise<void> {
     const ctx = await prepareGitMerge(process.cwd(), scorePath, theirsBranch);
 
     console.log(
-      `\nMerging "${ctx.theirsBranch}" into "${ctx.oursBranch}" for ${path.basename(scorePath)}...`
+      `\nReviewing merge of "${ctx.theirsBranch}" with "${ctx.oursBranch}" for ${path.basename(scorePath)}...`
     );
-    console.log(`  Auto-merged changes: ${ctx.mergeResult.autoMerged.length}`);
-    for (const change of ctx.mergeResult.autoMerged) {
-      console.log(`    ✓ ${change.summary}`);
-    }
 
     if (ctx.mergeResult.status === 'clean') {
-      await fs.writeFile(
-        path.join(ctx.trackDir, 'score.mscx'),
-        ctx.mergeResult.mergedMscx,
-        'utf8'
-      );
-      const written = await packWorkspaceToScore(ctx.trackDir, scorePath);
-      console.log(`\n  Clean merge! Repacked score at: ${written}\n`);
+      console.log(`\n  No musical or text differences found between branches.\n`);
       return;
     }
 
-    console.log(`  Conflicts detected:  ${ctx.mergeResult.conflicts.length}`);
+    console.log(`  Changes awaiting manual review: ${ctx.mergeResult.conflicts.length}`);
     const { url } = await startResolverServer(
       {
         scoreName: path.basename(scorePath),

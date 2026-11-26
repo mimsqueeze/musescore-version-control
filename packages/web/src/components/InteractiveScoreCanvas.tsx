@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Loader2, Music2 } from 'lucide-react';
 import type {
-  AutoMergedChange,
   ConflictChoice,
   MergeConflict,
   RenderedScoreLayout,
@@ -11,25 +10,74 @@ import type {
 interface InteractiveScoreCanvasProps {
   staves: StaffInfo[];
   conflicts: MergeConflict[];
-  autoMerged: AutoMergedChange[];
   resolutions: Record<string, ConflictChoice>;
   layoutRevision: number;
   selectedConflictId: string | null;
   previewChoice: ConflictChoice | null;
-  showAutoMerged: boolean;
   museScoreAvailable: boolean;
   onSelectConflict: (conflictId: string) => void;
+}
+
+function getBoxVisuals(
+  conflict: MergeConflict,
+  choice: ConflictChoice | undefined,
+  isSelected: boolean,
+  previewChoice: ConflictChoice | null,
+  targetLabel: string
+) {
+  let fill = 'rgba(245, 158, 11, 0.18)';
+  let stroke = '#d97706';
+  let badgeBg = '#b45309';
+  let badgeText = `3-WAY · ${targetLabel}`;
+
+  if (!choice) {
+    if (conflict.changeType === 'ours-only') {
+      fill = 'rgba(99, 102, 241, 0.16)';
+      stroke = '#6366f1';
+      badgeBg = '#4f46e5';
+      badgeText = `REVIEW OURS · ${targetLabel}`;
+    } else if (conflict.changeType === 'theirs-only') {
+      fill = 'rgba(20, 184, 166, 0.16)';
+      stroke = '#0d9488';
+      badgeBg = '#0f766e';
+      badgeText = `REVIEW THEIRS · ${targetLabel}`;
+    } else if (conflict.changeType === 'both-identical') {
+      fill = 'rgba(168, 85, 247, 0.15)';
+      stroke = '#9333ea';
+      badgeBg = '#7e22ce';
+      badgeText = `REVIEW · ${targetLabel}`;
+    }
+  } else if (choice === 'ours') {
+    fill = 'rgba(99, 102, 241, 0.11)';
+    stroke = '#4f46e5';
+    badgeBg = '#4338ca';
+    badgeText = `✓ OURS · ${targetLabel}`;
+  } else if (choice === 'theirs') {
+    fill = 'rgba(16, 185, 129, 0.13)';
+    stroke = '#059669';
+    badgeBg = '#047857';
+    badgeText = `✓ THEIRS · ${targetLabel}`;
+  } else if (choice === 'base') {
+    fill = 'rgba(100, 116, 139, 0.13)';
+    stroke = '#475569';
+    badgeBg = '#334155';
+    badgeText = `✓ BASE · ${targetLabel}`;
+  }
+
+  if (isSelected && previewChoice) {
+    badgeText = `PREVIEW ${previewChoice.toUpperCase()} · ${targetLabel}`;
+  }
+
+  return { fill, stroke, badgeBg, badgeText };
 }
 
 export function InteractiveScoreCanvas({
   staves,
   conflicts,
-  autoMerged,
   resolutions,
   layoutRevision,
   selectedConflictId,
   previewChoice,
-  showAutoMerged,
   museScoreAvailable,
   onSelectConflict,
 }: InteractiveScoreCanvasProps) {
@@ -118,12 +166,6 @@ export function InteractiveScoreCanvas({
   const textConflicts = conflicts.filter(
     (c) => c.kind === 'text' && c.textStyle !== undefined
   );
-  const measureAutoMerged = autoMerged.filter(
-    (a) => a.measureIndex !== undefined && a.staffId !== undefined
-  );
-  const textAutoMerged = autoMerged.filter(
-    (a) => a.kind === 'text' && a.textStyle !== undefined
-  );
 
   function computeRect(measureIndex: number, staffId: string) {
     const mBox = measureByIndex.get(measureIndex);
@@ -169,55 +211,7 @@ export function InteractiveScoreCanvas({
               className="pointer-events-none absolute inset-0 h-full w-full"
               preserveAspectRatio="xMidYMid meet"
             >
-              {/* Auto-merged measure overlays */}
-              {showAutoMerged &&
-                measureAutoMerged.map((item) => {
-                  const rect = computeRect(item.measureIndex!, item.staffId!);
-                  if (!rect || rect.page !== page.page) return null;
-                  return (
-                    <g key={`auto-${item.id}`} className="pointer-events-auto">
-                      <title>Auto-merged: {item.summary}</title>
-                      <rect
-                        x={rect.x}
-                        y={rect.y}
-                        width={rect.width}
-                        height={rect.height}
-                        rx={70}
-                        fill="rgba(16, 185, 129, 0.11)"
-                        stroke="rgba(16, 185, 129, 0.45)"
-                        strokeWidth={22}
-                        strokeDasharray="65 45"
-                      />
-                    </g>
-                  );
-                })}
-
-              {/* Auto-merged header text overlays (Title / Composer / etc.) */}
-              {showAutoMerged &&
-                textAutoMerged.map((item) => {
-                  const box = headerTextByStyle.get(item.textStyle!);
-                  if (!box || box.page !== page.page) return null;
-                  const padX = 160;
-                  const padY = 90;
-                  return (
-                    <g key={`auto-text-${item.id}`} className="pointer-events-auto">
-                      <title>Auto-merged: {item.summary}</title>
-                      <rect
-                        x={box.x - padX}
-                        y={box.y - padY}
-                        width={box.width + padX * 2}
-                        height={box.height + padY * 2}
-                        rx={70}
-                        fill="rgba(16, 185, 129, 0.11)"
-                        stroke="rgba(16, 185, 129, 0.45)"
-                        strokeWidth={22}
-                        strokeDasharray="65 45"
-                      />
-                    </g>
-                  );
-                })}
-
-              {/* Clickable Header Text Conflict Overlays (Title / Subtitle / Composer / Lyricist) */}
+              {/* Clickable Header Text Review Overlays (Title / Subtitle / Composer / Lyricist) */}
               {textConflicts.map((conflict) => {
                 const box = headerTextByStyle.get(conflict.textStyle!);
                 if (!box || box.page !== page.page) return null;
@@ -225,32 +219,13 @@ export function InteractiveScoreCanvas({
                 const choice = resolutions[conflict.id];
                 const isSelected = conflict.id === selectedConflictId;
                 const labelName = (conflict.textStyle ?? 'text').toUpperCase();
-
-                let fill = 'rgba(245, 158, 11, 0.18)';
-                let stroke = '#d97706';
-                let badgeBg = '#b45309';
-                let badgeText = `CONFLICT · ${labelName}`;
-
-                if (choice === 'ours') {
-                  fill = 'rgba(99, 102, 241, 0.14)';
-                  stroke = '#4f46e5';
-                  badgeBg = '#4338ca';
-                  badgeText = `OURS · ${labelName}`;
-                } else if (choice === 'theirs') {
-                  fill = 'rgba(16, 185, 129, 0.16)';
-                  stroke = '#059669';
-                  badgeBg = '#047857';
-                  badgeText = `THEIRS · ${labelName}`;
-                } else if (choice === 'base') {
-                  fill = 'rgba(100, 116, 139, 0.16)';
-                  stroke = '#475569';
-                  badgeBg = '#334155';
-                  badgeText = `BASE · ${labelName}`;
-                }
-
-                if (isSelected && previewChoice) {
-                  badgeText = `PREVIEWING ${previewChoice.toUpperCase()} · ${labelName}`;
-                }
+                const { fill, stroke, badgeBg, badgeText } = getBoxVisuals(
+                  conflict,
+                  choice,
+                  isSelected,
+                  previewChoice,
+                  labelName
+                );
 
                 const padX = 180;
                 const padY = 95;
@@ -258,7 +233,7 @@ export function InteractiveScoreCanvas({
                 const ry = box.y - padY;
                 const rw = box.width + padX * 2;
                 const rh = box.height + padY * 2;
-                const pillWidth = Math.max(rw * 0.48, 1350);
+                const pillWidth = Math.max(rw * 0.52, 1450);
                 const pillHeight = 230;
                 const pillX = rx + 25;
                 const pillY = Math.max(vb.y + 20, ry - pillHeight - 25);
@@ -269,9 +244,7 @@ export function InteractiveScoreCanvas({
                     onClick={() => onSelectConflict(conflict.id)}
                     className="pointer-events-auto cursor-pointer transition-opacity hover:opacity-95"
                   >
-                    <title>
-                      {conflict.description} — Click to review incoming changes
-                    </title>
+                    <title>{conflict.description} — Click to review</title>
                     <rect
                       x={rx}
                       y={ry}
@@ -294,7 +267,7 @@ export function InteractiveScoreCanvas({
                       x={pillX + 65}
                       y={pillY + 155}
                       fill="#ffffff"
-                      fontSize={125}
+                      fontSize={120}
                       fontWeight={700}
                       fontFamily="system-ui, -apple-system, sans-serif"
                     >
@@ -304,42 +277,23 @@ export function InteractiveScoreCanvas({
                 );
               })}
 
-              {/* Clickable Conflict Overlays */}
+              {/* Clickable Measure Review Overlays */}
               {measureConflicts.map((conflict) => {
                 const rect = computeRect(conflict.measureIndex!, conflict.staffId!);
                 if (!rect || rect.page !== page.page) return null;
 
                 const choice = resolutions[conflict.id];
                 const isSelected = conflict.id === selectedConflictId;
+                const { fill, stroke, badgeBg, badgeText } = getBoxVisuals(
+                  conflict,
+                  choice,
+                  isSelected,
+                  previewChoice,
+                  `m.${conflict.measureNumber}`
+                );
 
-                let fill = 'rgba(245, 158, 11, 0.18)';
-                let stroke = '#d97706';
-                let badgeBg = '#b45309';
-                let badgeText = `CONFLICT · m.${conflict.measureNumber}`;
-
-                if (choice === 'ours') {
-                  fill = 'rgba(99, 102, 241, 0.14)';
-                  stroke = '#4f46e5';
-                  badgeBg = '#4338ca';
-                  badgeText = `OURS · m.${conflict.measureNumber}`;
-                } else if (choice === 'theirs') {
-                  fill = 'rgba(16, 185, 129, 0.16)';
-                  stroke = '#059669';
-                  badgeBg = '#047857';
-                  badgeText = `THEIRS · m.${conflict.measureNumber}`;
-                } else if (choice === 'base') {
-                  fill = 'rgba(100, 116, 139, 0.16)';
-                  stroke = '#475569';
-                  badgeBg = '#334155';
-                  badgeText = `BASE · m.${conflict.measureNumber}`;
-                }
-
-                if (isSelected && previewChoice) {
-                  badgeText = `PREVIEWING ${previewChoice.toUpperCase()} · m.${conflict.measureNumber}`;
-                }
-
-                const pillWidth = Math.max(rect.width * 0.72, 1180);
-                const pillHeight = 230;
+                const pillWidth = Math.max(rect.width * 0.78, 1380);
+                const pillHeight = 225;
                 const pillX = rect.x + 25;
                 const pillY = Math.max(vb.y + 20, rect.y - pillHeight - 25);
 
@@ -349,9 +303,7 @@ export function InteractiveScoreCanvas({
                     onClick={() => onSelectConflict(conflict.id)}
                     className="pointer-events-auto cursor-pointer transition-opacity hover:opacity-95"
                   >
-                    <title>
-                      {conflict.description} — Click to review incoming changes
-                    </title>
+                    <title>{conflict.description} — Click to review</title>
                     <rect
                       x={rect.x}
                       y={rect.y}
@@ -362,7 +314,6 @@ export function InteractiveScoreCanvas({
                       stroke={stroke}
                       strokeWidth={isSelected ? 48 : 28}
                     />
-                    {/* Floating label pill directly above measure */}
                     <rect
                       x={pillX}
                       y={pillY}
@@ -372,10 +323,10 @@ export function InteractiveScoreCanvas({
                       fill={badgeBg}
                     />
                     <text
-                      x={pillX + 65}
-                      y={pillY + 155}
+                      x={pillX + 60}
+                      y={pillY + 150}
                       fill="#ffffff"
-                      fontSize={125}
+                      fontSize={118}
                       fontWeight={700}
                       fontFamily="system-ui, -apple-system, sans-serif"
                     >
