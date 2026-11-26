@@ -10,21 +10,23 @@ export interface StaffInfo {
 export interface AutoMergedChange {
   id: string;
   source: 'ours' | 'theirs' | 'both-identical';
-  kind: 'measure' | 'voice' | 'metadata';
+  kind: 'measure' | 'voice' | 'text' | 'metadata';
   staffId?: string;
   staffName?: string;
   measureIndex?: number;
   measureNumber?: number;
+  textStyle?: string;
   summary: string;
 }
 
 export interface MergeConflict {
   id: string;
-  kind: 'measure' | 'metadata';
+  kind: 'measure' | 'text' | 'metadata';
   staffId?: string;
   staffName?: string;
   measureIndex?: number;
   measureNumber?: number;
+  textStyle?: string;
   metaKey?: string;
   description: string;
   baseSummary: string;
@@ -57,9 +59,19 @@ export interface RenderedPage {
   svg: string;
 }
 
+export interface HeaderTextBox {
+  style: string;
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface RenderedScoreLayout {
   pages: RenderedPage[];
   measures: MeasureBox[];
+  headerTexts: HeaderTextBox[];
 }
 
 export interface MergeSessionState {

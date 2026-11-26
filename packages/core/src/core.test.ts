@@ -237,4 +237,41 @@ describe('musescore-vcs core', () => {
     expect(excerpt).not.toContain('Violoncello');
     expect(formatXml(excerpt)).toContain('<?xml version="1.0" encoding="UTF-8"?>');
   });
+
+  it('3-way merges engraved <VBox> header text and keeps <metaTag> synced', () => {
+    const withVBox = (title: string, composer: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<museScore version="4.70">
+  <Score>
+    <Division>480</Division>
+    <metaTag name="workTitle">${title}</metaTag>
+    <metaTag name="composer">${composer}</metaTag>
+    <Part><Staff id="1"><StaffType group="pitched"><name>stdNormal</name></StaffType></Staff><trackName>Violin</trackName></Part>
+    <Staff id="1">
+      <VBox>
+        <height>10</height>
+        <Text><style>title</style><text>${title}</text></Text>
+        <Text><style>composer</style><text>${composer}</text></Text>
+      </VBox>
+      ${measure(wholeRest, true)}
+    </Staff>
+  </Score>
+</museScore>`;
+
+    const base = withVBox('Draft', 'Unknown');
+    const ours = withVBox('Alice Title', 'Alice & Bob');
+    const theirs = withVBox('Bob Title', 'Unknown');
+
+    // Composer auto-merges from ours; Title conflicts once as text:title
+    const unresolved = mergeScores(base, ours, theirs);
+    expect(unresolved.status).toBe('conflicts');
+    expect(unresolved.conflicts.map((c) => c.id)).toEqual(['text:title']);
+    expect(unresolved.autoMerged.some((a) => a.id === 'text:composer')).toBe(true);
+
+    // Resolving text:title -> theirs updates BOTH engraved <VBox><Text> and <metaTag name="workTitle">
+    const resolved = mergeScores(base, ours, theirs, { 'text:title': 'theirs' });
+    expect(resolved.status).toBe('clean');
+    expect(resolved.mergedMscx).toContain('<text>Bob Title</text>');
+    expect(resolved.mergedMscx).toContain('<metaTag name="workTitle">Bob Title</metaTag>');
+    expect(resolved.mergedMscx).toContain('<text>Alice &amp; Bob</text>');
+  });
 });

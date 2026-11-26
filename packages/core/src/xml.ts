@@ -214,6 +214,41 @@ export function extractMetadata(doc: XmlDocument): Record<string, string> {
   return meta;
 }
 
+export interface HeaderTextEntry {
+  style: string;
+  text: string;
+  rawXml: string;
+}
+
+/**
+ * Extracts engraved header <Text> elements (title, subtitle, composer, lyricist)
+ * from the <VBox> frame on the first staff of a MuseScore document.
+ */
+export function extractHeaderTexts(doc: XmlDocument): HeaderTextEntry[] {
+  const staves = getScoreStaves(doc);
+  const firstStaff = staves[0];
+  if (!firstStaff) return [];
+
+  const vbox = getFirstChildElement(firstStaff, 'VBox');
+  if (!vbox) return [];
+
+  const entries: HeaderTextEntry[] = [];
+  for (const textEl of getChildElements(vbox, 'Text')) {
+    const styleEl = getFirstChildElement(textEl, 'style');
+    const contentEl = getFirstChildElement(textEl, 'text');
+    const style = styleEl ? getDirectText(styleEl) : '';
+    const text = contentEl ? getDirectText(contentEl) : '';
+    if (style) {
+      entries.push({
+        style,
+        text,
+        rawXml: serializeNode(textEl),
+      });
+    }
+  }
+  return entries;
+}
+
 /**
  * Strips volatile non-semantic tags (like <eid>) and normalizes whitespace
  * so musical equivalence checks ignore MuseScore internal ID churn.
@@ -385,6 +420,21 @@ export function summarizeMeasure(
           const type = child.getAttribute('type');
           if (type && getFirstChildElement(child, 'next')) {
             tokens.push(`<${type}>`);
+          }
+          break;
+        }
+        case 'StaffText':
+        case 'SystemText':
+        case 'Expression':
+        case 'RehearsalMark': {
+          const txtEl = getFirstChildElement(child, 'text');
+          if (txtEl) {
+            const label = getDirectText(txtEl);
+            if (label) {
+              tokens.push(
+                child.tagName === 'RehearsalMark' ? `[${label}]` : `"${label}"`
+              );
+            }
           }
           break;
         }

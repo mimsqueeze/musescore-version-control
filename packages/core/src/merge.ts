@@ -1,9 +1,11 @@
 import {
   canonicalizeElement,
+  extractHeaderTexts,
   extractMetadata,
   extractStaffInfos,
   formatXml,
   getChildElements,
+  getFirstChildElement,
   getScoreElement,
   getScoreStaves,
   parseMscx,
@@ -18,6 +20,19 @@ import type {
   MergeConflict,
   MergeResult,
 } from './types.js';
+
+const HEADER_STYLE_TO_META: Record<string, string> = {
+  title: 'workTitle',
+  composer: 'composer',
+  lyricist: 'lyricist',
+};
+
+const HEADER_STYLE_LABELS: Record<string, string> = {
+  title: 'Score Title',
+  subtitle: 'Subtitle',
+  composer: 'Composer',
+  lyricist: 'Lyricist',
+};
 
 function cloneIntoDoc(targetDoc: XmlDocument, sourceNode: XmlElement): XmlElement {
   return targetDoc.importNode(sourceNode, true) as XmlElement;
@@ -42,6 +57,54 @@ function setMetadataTag(doc: XmlDocument, key: string, value: string): void {
       newTag.appendChild(doc.createTextNode(value));
     }
     scoreEl.appendChild(newTag);
+  }
+}
+
+function setHeaderText(doc: XmlDocument, style: string, value: string): void {
+  const firstStaff = getScoreStaves(doc)[0];
+  if (firstStaff) {
+    let vbox = getFirstChildElement(firstStaff, 'VBox');
+    if (!vbox && value.length > 0) {
+      vbox = doc.createElement('VBox');
+      const h = doc.createElement('height');
+      h.appendChild(doc.createTextNode('10'));
+      vbox.appendChild(h);
+      firstStaff.insertBefore(vbox, firstStaff.firstChild);
+    }
+    if (vbox) {
+      const existing = getChildElements(vbox, 'Text').find((t) => {
+        const s = getFirstChildElement(t, 'style');
+        return s ? s.textContent?.trim() === style : false;
+      });
+      if (existing) {
+        let contentEl = getFirstChildElement(existing, 'text');
+        if (!contentEl) {
+          contentEl = doc.createElement('text');
+          existing.appendChild(contentEl);
+        }
+        while (contentEl.firstChild) {
+          contentEl.removeChild(contentEl.firstChild);
+        }
+        if (value.length > 0) {
+          contentEl.appendChild(doc.createTextNode(value));
+        }
+      } else if (value.length > 0) {
+        const textEl = doc.createElement('Text');
+        const styleEl = doc.createElement('style');
+        styleEl.appendChild(doc.createTextNode(style));
+        const contentEl = doc.createElement('text');
+        contentEl.appendChild(doc.createTextNode(value));
+        textEl.appendChild(styleEl);
+        textEl.appendChild(contentEl);
+        vbox.appendChild(textEl);
+      }
+    }
+  }
+
+  // Keep corresponding <metaTag> in sync so score file metadata matches engraved text
+  const mappedMeta = HEADER_STYLE_TO_META[style];
+  if (mappedMeta) {
+    setMetadataTag(doc, mappedMeta, value);
   }
 }
 
@@ -147,7 +210,85 @@ export function mergeScores(
   const conflicts: MergeConflict[] = [];
   const warnings: string[] = [];
 
-  // 1. Three-way merge score metadata (<metaTag>)
+  // 1a. Three-way merge engraved header text (<VBox><Text>: title, subtitle, composer, lyricist)
+  const baseHeaders = new Map(extractHeaderTexts(baseDoc).map((h) => [h.style, h]));
+  const oursHeaders = new Map(extractHeaderTexts(oursDoc).map((h) => [h.style, h]));
+  const theirsHeaders = new Map(extractHeaderTexts(theirsDoc).map((h) => [h.style, h]));
+  const allHeaderStyles = new Set([
+    ...baseHeaders.keys(),
+    ...oursHeaders.keys(),
+    ...theirsHeaders.keys(),
+  ]);
+  const handledMetaKeys = new Set<string>();
+
+  for (const style of allHeaderStyles) {
+    const mappedMeta = HEADER_STYLE_TO_META[style];
+    if (mappedMeta) handledMetaKeys.add(mappedMeta);
+
+    const b = baseHeaders.get(style)?.text ?? '';
+    const o = oursHeaders.get(style)?.text ?? '';
+    const t = theirsHeaders.get(style)?.text ?? '';
+    const label = HEADER_STYLE_LABELS[style] ?? style;
+
+    if (o === b && t === b) continue;
+    if (o !== b && t === b) {
+      setHeaderText(outDoc, style, o);
+      autoMerged.push({
+        id: `text:${style}`,
+        source: 'ours',
+        kind: 'text',
+        textStyle: style,
+        summary: `${label}: "${b}" -> "${o}" (ours)`,
+      });
+      continue;
+    }
+    if (o === b && t !== b) {
+      setHeaderText(outDoc, style, t);
+      autoMerged.push({
+        id: `text:${style}`,
+        source: 'theirs',
+        kind: 'text',
+        textStyle: style,
+        summary: `${label}: "${b}" -> "${t}" (theirs)`,
+      });
+      continue;
+    }
+    if (o === t) {
+      setHeaderText(outDoc, style, o);
+      autoMerged.push({
+        id: `text:${style}`,
+        source: 'both-identical',
+        kind: 'text',
+        textStyle: style,
+        summary: `${label}: both set to "${o}"`,
+      });
+      continue;
+    }
+
+    const conflictId = `text:${style}`;
+    const choice = resolutions[conflictId];
+    if (choice) {
+      const chosenVal = choice === 'theirs' ? t : choice === 'base' ? b : o;
+      setHeaderText(outDoc, style, chosenVal);
+    } else {
+      conflicts.push({
+        id: conflictId,
+        kind: 'text',
+        textStyle: style,
+        metaKey: mappedMeta,
+        description: `Both branches modified ${label.toLowerCase()}`,
+        baseSummary: b || '(empty)',
+        oursSummary: o || '(empty)',
+        theirsSummary: t || '(empty)',
+        baseXml: baseHeaders.get(style)?.rawXml ?? `<Text><style>${style}</style><text>${b}</text></Text>`,
+        oursXml: oursHeaders.get(style)?.rawXml ?? `<Text><style>${style}</style><text>${o}</text></Text>`,
+        theirsXml: theirsHeaders.get(style)?.rawXml ?? `<Text><style>${style}</style><text>${t}</text></Text>`,
+        warnings: [],
+      });
+    }
+  }
+
+  // 1b. Three-way merge remaining score metadata (<metaTag>) not already represented in <VBox>
   const baseMeta = extractMetadata(baseDoc);
   const oursMeta = extractMetadata(oursDoc);
   const theirsMeta = extractMetadata(theirsDoc);
@@ -158,6 +299,7 @@ export function mergeScores(
   ]);
 
   for (const key of Array.from(allMetaKeys).sort()) {
+    if (handledMetaKeys.has(key)) continue;
     const b = baseMeta[key] ?? '';
     const o = oursMeta[key] ?? '';
     const t = theirsMeta[key] ?? '';

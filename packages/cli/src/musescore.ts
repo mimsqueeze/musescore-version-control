@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { extractHeaderTexts, parseMscx } from '@musescore-vcs/core';
 
 const execFileAsync = promisify(execFile);
 
@@ -58,9 +59,19 @@ export interface RenderedPage {
   svg: string;
 }
 
+export interface HeaderTextBox {
+  style: string;
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface RenderedScoreLayout {
   pages: RenderedPage[];
   measures: MeasureBox[];
+  headerTexts: HeaderTextBox[];
 }
 
 const svgCache = new Map<string, string>();
@@ -207,6 +218,62 @@ function parseMposElements(mposXml: string): RawMposElement[] {
 }
 
 /**
+ * Extracts bounding boxes of engraved <VBox><Text> elements (title, subtitle, composer, etc.)
+ * from Page 1 SVG `<path class="Text" d="..."/>` paths located above the first musical system.
+ */
+function extractHeaderTextBoxes(
+  mscx: string,
+  page0Svg: string | undefined,
+  firstSystemTopY: number
+): HeaderTextBox[] {
+  if (!page0Svg) return [];
+
+  let headerStyles: string[] = [];
+  try {
+    headerStyles = extractHeaderTexts(parseMscx(mscx))
+      .filter((h) => h.text.trim().length > 0)
+      .map((h) => h.style);
+  } catch {
+    return [];
+  }
+  if (headerStyles.length === 0) return [];
+
+  const pathBoxes: Array<{ minX: number; maxX: number; minY: number; maxY: number }> = [];
+  const matches = page0Svg.matchAll(/<path[^>]*class="Text"[^>]*d="([^"]+)"/g);
+  for (const m of matches) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const pt of m[1].matchAll(/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g)) {
+      const px = Number(pt[1]);
+      const py = Number(pt[2]);
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    if (Number.isFinite(minX) && maxY < firstSystemTopY) {
+      pathBoxes.push({ minX, maxX, minY, maxY });
+    }
+  }
+
+  return headerStyles
+    .slice(0, pathBoxes.length)
+    .map((style, idx) => {
+      const b = pathBoxes[idx];
+      return {
+        style,
+        page: 0,
+        x: b.minX,
+        y: b.minY,
+        width: b.maxX - b.minX,
+        height: b.maxY - b.minY,
+      };
+    });
+}
+
+/**
  * Renders an entire .mscx score into multi-page SVGs PLUS exact per-measure and per-staff
  * bounding boxes using a single MuseScore Studio 4 batch job (`-j job.json` -> `.svg` + `.mpos`).
  */
@@ -304,7 +371,10 @@ export async function renderScoreWithLayout(mscx: string): Promise<RenderedScore
       };
     });
 
-    const result: RenderedScoreLayout = { pages, measures };
+    const firstSystemTopY = measures[0]?.y ?? 2000;
+    const headerTexts = extractHeaderTextBoxes(mscx, pages[0]?.svg, firstSystemTopY);
+
+    const result: RenderedScoreLayout = { pages, measures, headerTexts };
     layoutCache.set(hash, result);
     return result;
   } finally {

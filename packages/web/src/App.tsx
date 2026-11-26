@@ -22,7 +22,7 @@ export default function App() {
   const [state, setState] = useState<MergeSessionState | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'canvas' | 'side-by-side'>('canvas');
-  const [contextBars, setContextBars] = useState<number>(2);
+  const [contextBars, setContextBars] = useState<number>(0);
   const [showAutoMerged, setShowAutoMerged] = useState<boolean>(true);
   const [previewChoice, setPreviewChoice] = useState<ConflictChoice | null>(null);
   const [showXml, setShowXml] = useState(false);
@@ -114,6 +114,15 @@ export default function App() {
   }
 
   const currentChoice = selectedConflict ? state.resolutions[selectedConflict.id] : undefined;
+
+  function formatConflictLabel(c: MergeConflict): string {
+    if (c.kind === 'measure') return `${c.staffName} · m.${c.measureNumber}`;
+    if (c.kind === 'text') {
+      const style = c.textStyle ?? 'text';
+      return `Score Text · ${style.charAt(0).toUpperCase() + style.slice(1)}`;
+    }
+    return `Metadata · ${c.metaKey}`;
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
@@ -271,9 +280,7 @@ export default function App() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-slate-100">
-                        {conflict.kind === 'measure'
-                          ? `${conflict.staffName} · m.${conflict.measureNumber}`
-                          : `Metadata · ${conflict.metaKey}`}
+                        {formatConflictLabel(conflict)}
                       </span>
                       {choice ? (
                         <span
@@ -371,9 +378,7 @@ export default function App() {
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h2 className="text-lg font-semibold text-white">
-                    {selectedConflict.kind === 'measure'
-                      ? `${selectedConflict.staffName} — Measure ${selectedConflict.measureNumber}`
-                      : `Score Metadata — ${selectedConflict.metaKey}`}
+                    {formatConflictLabel(selectedConflict)}
                   </h2>
                   <p className="text-xs text-slate-400">{selectedConflict.description}</p>
                 </div>
@@ -577,9 +582,7 @@ export default function App() {
                   Selected Conflict
                 </span>
                 <h3 className="text-sm font-semibold text-white">
-                  {selectedConflict.kind === 'measure'
-                    ? `${selectedConflict.staffName} — Measure ${selectedConflict.measureNumber}`
-                    : `Metadata — ${selectedConflict.metaKey}`}
+                  {formatConflictLabel(selectedConflict)}
                 </h3>
                 <p className="mt-0.5 text-[11px] text-slate-400">
                   {selectedConflict.description}
@@ -595,28 +598,6 @@ export default function App() {
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-4">
-              {/* Context Bars Selector */}
-              {selectedConflict.kind === 'measure' && (
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">Excerpt Context</span>
-                  <div className="flex rounded-md border border-slate-800 bg-slate-950 p-0.5">
-                    {[1, 2, 4].map((bars) => (
-                      <button
-                        key={bars}
-                        onClick={() => setContextBars(bars)}
-                        className={`rounded px-2 py-0.5 text-[11px] ${
-                          contextBars === bars
-                            ? 'bg-slate-700 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        ±{bars} bars
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               {/* Live In-Place Full-Score Preview Toggle */}
               <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
                 <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
@@ -672,7 +653,7 @@ export default function App() {
                     version="theirs"
                     staffId={selectedConflict.staffId}
                     measureIndex={selectedConflict.measureIndex}
-                    context={contextBars}
+                    context={0}
                     museScoreAvailable={state.museScoreAvailable}
                   />
                 ) : (
@@ -717,7 +698,7 @@ export default function App() {
                     version="ours"
                     staffId={selectedConflict.staffId}
                     measureIndex={selectedConflict.measureIndex}
-                    context={contextBars}
+                    context={0}
                     museScoreAvailable={state.museScoreAvailable}
                   />
                 ) : (
