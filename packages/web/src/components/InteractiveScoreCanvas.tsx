@@ -13,6 +13,7 @@ interface InteractiveScoreCanvasProps {
   conflicts: MergeConflict[];
   autoMerged: AutoMergedChange[];
   resolutions: Record<string, ConflictChoice>;
+  layoutRevision: number;
   selectedConflictId: string | null;
   previewChoice: ConflictChoice | null;
   showAutoMerged: boolean;
@@ -25,6 +26,7 @@ export function InteractiveScoreCanvas({
   conflicts,
   autoMerged,
   resolutions,
+  layoutRevision,
   selectedConflictId,
   previewChoice,
   showAutoMerged,
@@ -35,7 +37,8 @@ export function InteractiveScoreCanvas({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const resolutionsKey = JSON.stringify(resolutions);
+  const activePreviewKey =
+    selectedConflictId && previewChoice ? `${selectedConflictId}:${previewChoice}` : '';
 
   useEffect(() => {
     if (!museScoreAvailable) return;
@@ -49,9 +52,12 @@ export function InteractiveScoreCanvas({
       params.set('previewConflictId', selectedConflictId);
       params.set('previewChoice', previewChoice);
     }
-    params.set('k', resolutionsKey);
+    params.set('rev', String(layoutRevision));
 
-    fetch(`/api/layout?${params.toString()}`, { signal: controller.signal })
+    fetch(`/api/layout?${params.toString()}`, {
+      signal: controller.signal,
+      cache: 'no-store',
+    })
       .then(async (res) => {
         if (!res.ok) {
           const body = await res.json().catch(() => ({}));
@@ -70,7 +76,7 @@ export function InteractiveScoreCanvas({
       });
 
     return () => controller.abort();
-  }, [museScoreAvailable, resolutionsKey, selectedConflictId, previewChoice]);
+  }, [museScoreAvailable, layoutRevision, activePreviewKey]);
 
   if (!museScoreAvailable) {
     return (

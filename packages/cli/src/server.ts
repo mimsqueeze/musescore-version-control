@@ -131,6 +131,18 @@ export async function startResolverServer(
         return;
       }
 
+      if (reqUrl.pathname === '/api/reset' && req.method === 'POST') {
+        session.resolutions = {};
+        savedOutputPath = null;
+        sendJson(res, 200, {
+          ok: true,
+          resolutions: session.resolutions,
+          remainingConflicts: initialAnalysis.conflicts.length,
+          savedOutputPath: null,
+        });
+        return;
+      }
+
       if (reqUrl.pathname === '/api/layout' && req.method === 'GET') {
         const version = reqUrl.searchParams.get('version') ?? 'merged';
         const previewConflictId = reqUrl.searchParams.get('previewConflictId');

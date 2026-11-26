@@ -11,6 +11,7 @@ import {
   GitMerge,
   Layers,
   MapPin,
+  RotateCcw,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -25,8 +26,10 @@ export default function App() {
   const [contextBars, setContextBars] = useState<number>(0);
   const [showAutoMerged, setShowAutoMerged] = useState<boolean>(true);
   const [previewChoice, setPreviewChoice] = useState<ConflictChoice | null>(null);
+  const [layoutRevision, setLayoutRevision] = useState<number>(0);
   const [showXml, setShowXml] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadState = useCallback(async () => {
@@ -65,18 +68,58 @@ export default function App() {
   async function choose(conflictId: string, choice: ConflictChoice) {
     if (!state) return;
     setPreviewChoice(null);
-    const nextResolutions = { ...state.resolutions, [conflictId]: choice };
-    setState({
-      ...state,
-      resolutions: nextResolutions,
-      remainingConflicts: state.conflicts.filter((c) => !nextResolutions[c.id]).length,
-    });
+    setError(null);
 
-    await fetch('/api/resolve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ resolutions: { [conflictId]: choice } }),
-    });
+    try {
+      const res = await fetch('/api/resolve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resolutions: { [conflictId]: choice } }),
+      });
+      if (!res.ok) throw new Error(`Failed to save resolution (${res.status})`);
+      const data = await res.json();
+
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              resolutions: data.resolutions,
+              remainingConflicts: data.remainingConflicts,
+              savedOutputPath: null,
+            }
+          : prev
+      );
+      // Increment revision AFTER server persists resolution so /api/layout never races
+      setLayoutRevision((r) => r + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to apply conflict resolution');
+    }
+  }
+
+  async function resetSession() {
+    setResetting(true);
+    setPreviewChoice(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/reset', { method: 'POST' });
+      if (!res.ok) throw new Error(`Reset failed (${res.status})`);
+      const data = await res.json();
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              resolutions: data.resolutions,
+              remainingConflicts: data.remainingConflicts,
+              savedOutputPath: null,
+            }
+          : prev
+      );
+      setLayoutRevision((r) => r + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reset state');
+    } finally {
+      setResetting(false);
+    }
   }
 
   async function finalizeMerge() {
@@ -186,6 +229,16 @@ export default function App() {
               Side-by-Side Diff
             </button>
           </div>
+
+          <button
+            disabled={resetting}
+            onClick={resetSession}
+            title="Clear all conflict resolutions and reset score state for testing"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:bg-slate-800 hover:text-white disabled:opacity-50"
+          >
+            <RotateCcw className={`h-3.5 w-3.5 ${resetting ? 'animate-spin' : ''}`} />
+            Reset
+          </button>
 
           <button
             disabled={!allResolved || saving}
@@ -365,6 +418,7 @@ export default function App() {
                 conflicts={state.conflicts}
                 autoMerged={state.autoMerged}
                 resolutions={state.resolutions}
+                layoutRevision={layoutRevision}
                 selectedConflictId={selectedConflict?.id ?? null}
                 previewChoice={previewChoice}
                 showAutoMerged={showAutoMerged}
