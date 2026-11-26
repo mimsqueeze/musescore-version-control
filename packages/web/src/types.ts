@@ -69,6 +69,12 @@ export interface RenderedScoreLayout {
   headerTexts: HeaderTextBox[];
 }
 
+export interface LayoutsBundle {
+  base: RenderedScoreLayout;
+  ours: RenderedScoreLayout;
+  theirs: RenderedScoreLayout;
+}
+
 export interface MergeSessionState {
   scoreName: string;
   oursLabel: string;

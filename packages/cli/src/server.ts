@@ -11,6 +11,7 @@ import {
 } from '@musescore-vcs/core';
 import {
   findMuseScoreBinary,
+  preRenderLayoutsBatch,
   renderMscxToSvg,
   renderScoreWithLayout,
 } from './musescore.js';
@@ -67,6 +68,15 @@ export async function startResolverServer(
     session.oursMscx,
     session.theirsMscx
   );
+
+  // Pre-warm ONLY the 3 static source layouts (base, ours, theirs) in ONE single batched
+  // MuseScore 4 launch! The frontend composites measure & title patches from these 3 SVGs
+  // in 0ms client-side—no re-renders needed when clicking Preview, Accept, Keep Base, or Reset.
+  const bundleReadyPromise = museScoreBin
+    ? preRenderLayoutsBatch([session.baseMscx, session.oursMscx, session.theirsMscx]).catch(
+        () => {}
+      )
+    : Promise.resolve();
 
   let savedOutputPath: string | null = null;
 
@@ -127,6 +137,17 @@ export async function startResolverServer(
           remainingConflicts: preview.conflicts.length,
           status: preview.status,
         });
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/layouts-bundle' && req.method === 'GET') {
+        await bundleReadyPromise;
+        const [base, ours, theirs] = await Promise.all([
+          renderScoreWithLayout(session.baseMscx),
+          renderScoreWithLayout(session.oursMscx),
+          renderScoreWithLayout(session.theirsMscx),
+        ]);
+        sendJson(res, 200, { base, ours, theirs });
         return;
       }
 

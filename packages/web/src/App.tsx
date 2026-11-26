@@ -13,17 +13,24 @@ import {
   RotateCcw,
   Sparkles,
   X,
+  Zap,
 } from 'lucide-react';
-import { ScoreSvg } from './components/ScoreSvg.tsx';
 import { InteractiveScoreCanvas } from './components/InteractiveScoreCanvas.tsx';
-import type { ConflictChoice, MergeConflict, MergeSessionState } from './types.ts';
+import { MeasureCropSvg } from './components/MeasureCropSvg.tsx';
+import type {
+  ConflictChoice,
+  LayoutsBundle,
+  MergeConflict,
+  MergeSessionState,
+} from './types.ts';
 
 export default function App() {
   const [state, setState] = useState<MergeSessionState | null>(null);
+  const [bundle, setBundle] = useState<LayoutsBundle | null>(null);
+  const [bundleError, setBundleError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'canvas' | 'side-by-side'>('canvas');
   const [previewChoice, setPreviewChoice] = useState<ConflictChoice | null>(null);
-  const [layoutRevision, setLayoutRevision] = useState<number>(0);
   const [showXml, setShowXml] = useState(false);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -36,6 +43,21 @@ export default function App() {
       const data = (await res.json()) as MergeSessionState;
       setState(data);
       setSelectedId((prev) => prev ?? data.conflicts[0]?.id ?? null);
+
+      if (data.museScoreAvailable) {
+        fetch('/api/layouts-bundle')
+          .then(async (r) => {
+            if (!r.ok) {
+              const b = await r.json().catch(() => ({}));
+              throw new Error(b.error ?? `Bundle load failed (${r.status})`);
+            }
+            return (await r.json()) as LayoutsBundle;
+          })
+          .then((b) => setBundle(b))
+          .catch((e) =>
+            setBundleError(e instanceof Error ? e.message : 'Failed to load layouts')
+          );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to connect to merge server');
     }
@@ -57,6 +79,11 @@ export default function App() {
 
   const allResolved = Boolean(state && resolvedCount === state.conflicts.length);
 
+  const staffIndexById = useMemo(
+    () => new Map((state?.staves ?? []).map((s, idx) => [s.id, idx])),
+    [state]
+  );
+
   function selectConflict(id: string | null) {
     setSelectedId(id);
     setPreviewChoice(null);
@@ -64,8 +91,16 @@ export default function App() {
 
   async function choose(conflictId: string, choice: ConflictChoice) {
     if (!state) return;
+    // Update UI instantaneously (0ms SVG composite!), then persist to server in background
     setPreviewChoice(null);
     setError(null);
+    const nextResolutions = { ...state.resolutions, [conflictId]: choice };
+    setState({
+      ...state,
+      resolutions: nextResolutions,
+      remainingConflicts: state.conflicts.filter((c) => !nextResolutions[c.id]).length,
+      savedOutputPath: null,
+    });
 
     try {
       const res = await fetch('/api/resolve', {
@@ -74,43 +109,27 @@ export default function App() {
         body: JSON.stringify({ resolutions: { [conflictId]: choice } }),
       });
       if (!res.ok) throw new Error(`Failed to save resolution (${res.status})`);
-      const data = await res.json();
-
-      setState((prev) =>
-        prev
-          ? {
-              ...prev,
-              resolutions: data.resolutions,
-              remainingConflicts: data.remainingConflicts,
-              savedOutputPath: null,
-            }
-          : prev
-      );
-      setLayoutRevision((r) => r + 1);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to apply conflict resolution');
+      setError(err instanceof Error ? err.message : 'Failed to save resolution');
     }
   }
 
   async function resetSession() {
+    if (!state) return;
     setResetting(true);
     setPreviewChoice(null);
     setError(null);
+    // Instant 0ms visual reset back to Base
+    setState({
+      ...state,
+      resolutions: {},
+      remainingConflicts: state.conflicts.length,
+      savedOutputPath: null,
+    });
+
     try {
       const res = await fetch('/api/reset', { method: 'POST' });
       if (!res.ok) throw new Error(`Reset failed (${res.status})`);
-      const data = await res.json();
-      setState((prev) =>
-        prev
-          ? {
-              ...prev,
-              resolutions: data.resolutions,
-              remainingConflicts: data.remainingConflicts,
-              savedOutputPath: null,
-            }
-          : prev
-      );
-      setLayoutRevision((r) => r + 1);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to reset state');
     } finally {
@@ -185,7 +204,6 @@ export default function App() {
         btnActive: 'bg-indigo-500 text-white',
         btnIdle: 'bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500 hover:text-white',
         textValueColor: 'text-indigo-200',
-        shortName: state!.oursLabel,
       };
     }
     if (opt === 'theirs') {
@@ -201,7 +219,6 @@ export default function App() {
         btnActive: 'bg-emerald-500 text-slate-950',
         btnIdle: 'bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500 hover:text-slate-950',
         textValueColor: 'text-emerald-200',
-        shortName: state!.theirsLabel,
       };
     }
     return {
@@ -216,7 +233,6 @@ export default function App() {
       btnActive: 'bg-slate-200 text-slate-950',
       btnIdle: 'bg-slate-800 text-slate-300 hover:bg-slate-700',
       textValueColor: 'text-slate-200',
-      shortName: 'Base',
     };
   }
 
@@ -236,11 +252,18 @@ export default function App() {
               <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300">
                 {state.staves.length} staves · {state.measureCount} measures
               </span>
-              {state.museScoreAvailable && (
+              {bundle ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-                  <Sparkles className="h-3 w-3" />
-                  Local MuseScore 4 Engine
+                  <Zap className="h-3 w-3" />
+                  Instant SVG Compositing Ready
                 </span>
+              ) : (
+                state.museScoreAvailable && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300 ring-1 ring-indigo-500/30">
+                    <Sparkles className="h-3 w-3" />
+                    Warming MuseScore 4...
+                  </span>
+                )
               )}
             </div>
             <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
@@ -426,8 +449,8 @@ export default function App() {
                     Full Score (Starts from Base) — Click Any Highlighted Region to Review
                   </h2>
                   <p className="text-xs text-slate-400">
-                    Review each proposed edit in full musical context. For 3-way conflicts, choose
-                    between Base, {state.oursLabel}, or {state.theirsLabel}.
+                    Review each proposed edit in full musical context. Previews and accepts patch
+                    live on the score in 0ms.
                   </p>
                 </div>
                 <div className="flex items-center gap-3 text-[11px] text-slate-400">
@@ -447,10 +470,11 @@ export default function App() {
               </div>
 
               <InteractiveScoreCanvas
+                bundle={bundle}
+                bundleError={bundleError}
                 staves={state.staves}
                 conflicts={state.conflicts}
                 resolutions={state.resolutions}
-                layoutRevision={layoutRevision}
                 selectedConflictId={selectedConflict?.id ?? null}
                 previewChoice={previewChoice}
                 museScoreAvailable={state.museScoreAvailable}
@@ -530,12 +554,10 @@ export default function App() {
                       </div>
 
                       {selectedConflict.kind === 'measure' ? (
-                        <ScoreSvg
-                          version={opt}
-                          staffId={selectedConflict.staffId}
-                          measureIndex={selectedConflict.measureIndex}
-                          context={0}
-                          museScoreAvailable={state.museScoreAvailable}
+                        <MeasureCropSvg
+                          layout={bundle ? bundle[opt] : null}
+                          staffIndex={staffIndexById.get(selectedConflict.staffId ?? '') ?? 0}
+                          measureIndex={selectedConflict.measureIndex ?? 0}
                         />
                       ) : (
                         <div
@@ -595,11 +617,11 @@ export default function App() {
                 </div>
               )}
 
-              {/* Live In-Place Full-Score Preview Toggle */}
+              {/* Live In-Place Full-Score Preview Toggle (0ms instant!) */}
               <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
                 <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
                   <Eye className="h-3.5 w-3.5 text-indigo-400" />
-                  Preview live in full score on the left:
+                  Instant preview in full score on the left:
                 </div>
                 <div
                   className={`grid gap-1.5 text-[11px] ${
@@ -665,12 +687,10 @@ export default function App() {
                     </div>
 
                     {selectedConflict.kind === 'measure' ? (
-                      <ScoreSvg
-                        version={opt}
-                        staffId={selectedConflict.staffId}
-                        measureIndex={selectedConflict.measureIndex}
-                        context={0}
-                        museScoreAvailable={state.museScoreAvailable}
+                      <MeasureCropSvg
+                        layout={bundle ? bundle[opt] : null}
+                        staffIndex={staffIndexById.get(selectedConflict.staffId ?? '') ?? 0}
+                        measureIndex={selectedConflict.measureIndex ?? 0}
                       />
                     ) : (
                       <div

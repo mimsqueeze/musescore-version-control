@@ -76,49 +76,19 @@ export interface RenderedScoreLayout {
 
 const svgCache = new Map<string, string>();
 const layoutCache = new Map<string, RenderedScoreLayout>();
+const inFlightSvgs = new Map<string, Promise<string>>();
+const inFlightLayouts = new Map<string, Promise<RenderedScoreLayout>>();
 
-/**
- * Renders a standalone .mscx score/excerpt to trimmed SVG using MuseScore Studio CLI.
- * Results are cached in memory by content hash so switching between conflicts is instant.
- */
-export async function renderMscxToSvg(mscx: string): Promise<string> {
-  const hash = createHash('sha256').update(mscx).digest('hex').slice(0, 16);
-  const cached = svgCache.get(hash);
-  if (cached) return cached;
+// Serialize MuseScore CLI spawns so concurrent processes never contend on Windows Qt locks
+let msQueue: Promise<unknown> = Promise.resolve();
+function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+  const next = msQueue.then(fn, fn);
+  msQueue = next.catch(() => {});
+  return next;
+}
 
-  const binary = await findMuseScoreBinary();
-  if (!binary) {
-    throw new Error(
-      'MuseScore 4 binary not found. Set MUSESCORE_BIN or install MuseScore Studio 4.'
-    );
-  }
-
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'msvcs-render-'));
-  const inPath = path.join(tmpDir, 'excerpt.mscx');
-  const outBase = path.join(tmpDir, 'out.svg');
-
-  try {
-    await fs.writeFile(inPath, mscx, 'utf8');
-    await execFileAsync(binary, ['-o', outBase, '-T', '8', inPath], {
-      timeout: 30000,
-      windowsHide: true,
-    });
-
-    const files = await fs.readdir(tmpDir);
-    const svgFile =
-      files.find((f) => f === 'out-1.svg') ??
-      files.find((f) => f.endsWith('.svg'));
-
-    if (!svgFile) {
-      throw new Error('MuseScore CLI did not produce an SVG file.');
-    }
-
-    const svg = await fs.readFile(path.join(tmpDir, svgFile), 'utf8');
-    svgCache.set(hash, svg);
-    return svg;
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-  }
+function hashMscx(mscx: string): string {
+  return createHash('sha256').update(mscx).digest('hex').slice(0, 16);
 }
 
 function parseSvgViewBox(svg: string): { x: number; y: number; width: number; height: number } {
@@ -132,10 +102,6 @@ function parseSvgViewBox(svg: string): { x: number; y: number; width: number; he
   return { x: 0, y: 0, width: 10200, height: 13200 };
 }
 
-/**
- * Extracts horizontal StaffLines polylines from a MuseScore SVG page and clusters
- * every staff's lines into { top, bottom } vertical bands.
- */
 function extractStaffBandsOnPage(svg: string): Array<{
   xMin: number;
   xMax: number;
@@ -150,14 +116,18 @@ function extractStaffBandsOnPage(svg: string): Array<{
     if (pts.length < 2) continue;
     const [x1, y1] = pts[0].split(',').map(Number);
     const [x2, y2] = pts[pts.length - 1].split(',').map(Number);
-    if (Number.isFinite(x1) && Number.isFinite(y1) && Number.isFinite(x2) && Math.abs(y1 - y2) < 5) {
+    if (
+      Number.isFinite(x1) &&
+      Number.isFinite(y1) &&
+      Number.isFinite(x2) &&
+      Math.abs(y1 - y2) < 5
+    ) {
       lines.push({ x1: Math.min(x1, x2), x2: Math.max(x1, x2), y: y1 });
     }
   }
 
   if (lines.length === 0) return [];
 
-  // Sort by y ascending and cluster lines separated by a small staff-line gap (< 160 SVG units)
   lines.sort((a, b) => a.y - b.y);
 
   const bands: Array<{ xMin: number; xMax: number; top: number; bottom: number }> = [];
@@ -166,7 +136,6 @@ function extractStaffBandsOnPage(svg: string): Array<{
   for (let i = 1; i < lines.length; i++) {
     const prev = group[group.length - 1];
     const curr = lines[i];
-    // Standard MuseScore 4 staff line spacing is ~82.7 SVG units; inter-staff gaps are > 300 units
     if (curr.y - prev.y < 160 && Math.abs(curr.x1 - prev.x1) < 250) {
       group.push(curr);
     } else {
@@ -217,10 +186,6 @@ function parseMposElements(mposXml: string): RawMposElement[] {
   return results;
 }
 
-/**
- * Extracts bounding boxes of engraved <VBox><Text> elements (title, subtitle, composer, etc.)
- * from Page 1 SVG `<path class="Text" d="..."/>` paths located above the first musical system.
- */
 function extractHeaderTextBoxes(
   mscx: string,
   page0Svg: string | undefined,
@@ -258,29 +223,253 @@ function extractHeaderTextBoxes(
     }
   }
 
-  return headerStyles
-    .slice(0, pathBoxes.length)
-    .map((style, idx) => {
-      const b = pathBoxes[idx];
-      return {
-        style,
-        page: 0,
-        x: b.minX,
-        y: b.minY,
-        width: b.maxX - b.minX,
-        height: b.maxY - b.minY,
-      };
+  return headerStyles.slice(0, pathBoxes.length).map((style, idx) => {
+    const b = pathBoxes[idx];
+    return {
+      style,
+      page: 0,
+      x: b.minX,
+      y: b.minY,
+      width: b.maxX - b.minX,
+      height: b.maxY - b.minY,
+    };
+  });
+}
+
+async function buildLayoutFromDir(
+  mscx: string,
+  dir: string,
+  prefix: string,
+  mposPath: string
+): Promise<RenderedScoreLayout> {
+  const files = await fs.readdir(dir);
+  const exactSvg = `${prefix}.svg`.toLowerCase();
+  const pagedRe = new RegExp(`^${prefix}-(\\d+)\\.svg$`, 'i');
+
+  const svgFiles = files
+    .filter((f) => pagedRe.test(f) || f.toLowerCase() === exactSvg)
+    .sort((a, b) => {
+      const na = Number(a.match(pagedRe)?.[1] ?? '1');
+      const nb = Number(b.match(pagedRe)?.[1] ?? '1');
+      return na - nb;
     });
+
+  const pages: RenderedPage[] = [];
+  const pageStaffBands: Array<
+    Array<{ xMin: number; xMax: number; top: number; bottom: number }>
+  > = [];
+
+  for (let i = 0; i < svgFiles.length; i++) {
+    const svg = await fs.readFile(path.join(dir, svgFiles[i]), 'utf8');
+    pages.push({
+      page: i,
+      viewBox: parseSvgViewBox(svg),
+      svg,
+    });
+    pageStaffBands.push(extractStaffBandsOnPage(svg));
+  }
+
+  let rawElements: RawMposElement[] = [];
+  try {
+    const mposXml = await fs.readFile(mposPath, 'utf8');
+    rawElements = parseMposElements(mposXml);
+  } catch {
+    rawElements = [];
+  }
+
+  let scale = 12;
+  const firstEl = rawElements[0];
+  const firstBand = pageStaffBands[0]?.[0];
+  if (firstEl && firstBand && firstBand.xMin > 0 && firstEl.x > 0) {
+    const measuredRatio = firstEl.x / firstBand.xMin;
+    if (measuredRatio > 1 && measuredRatio < 100) {
+      scale = measuredRatio;
+    }
+  }
+
+  const measures: MeasureBox[] = rawElements.map((el) => {
+    const x = el.x / scale;
+    const y = el.y / scale;
+    const width = el.sx / scale;
+    const height = el.sy / scale;
+
+    const bandsOnPage = pageStaffBands[el.page] ?? [];
+    const matchingBands = bandsOnPage
+      .filter((b) => b.top >= y - 120 && b.bottom <= y + height + 120)
+      .map((b) => ({ top: b.top, bottom: b.bottom }));
+
+    return {
+      measureIndex: el.id,
+      page: el.page,
+      x,
+      y,
+      width,
+      height,
+      staffBands: matchingBands.length > 0 ? matchingBands : [{ top: y, bottom: y + height }],
+    };
+  });
+
+  const firstSystemTopY = measures[0]?.y ?? 2000;
+  const headerTexts = extractHeaderTextBoxes(mscx, pages[0]?.svg, firstSystemTopY);
+
+  return { pages, measures, headerTexts };
 }
 
 /**
- * Renders an entire .mscx score into multi-page SVGs PLUS exact per-measure and per-staff
- * bounding boxes using a single MuseScore Studio 4 batch job (`-j job.json` -> `.svg` + `.mpos`).
+ * Renders a batch of trimmed measure-excerpt SVGs in a SINGLE MuseScore 4 process launch
+ * (`MuseScore4.exe -T 8 -j job.json`), paying Qt startup overhead only once.
  */
-export async function renderScoreWithLayout(mscx: string): Promise<RenderedScoreLayout> {
-  const hash = createHash('sha256').update(mscx).digest('hex').slice(0, 16);
-  const cached = layoutCache.get(hash);
+export async function preRenderExcerptsBatch(mscxList: string[]): Promise<void> {
+  const binary = await findMuseScoreBinary();
+  if (!binary) return;
+
+  const uniquePending: Array<{ hash: string; mscx: string; resolve: (s: string) => void; reject: (e: unknown) => void }> = [];
+  const seen = new Set<string>();
+
+  for (const mscx of mscxList) {
+    const hash = hashMscx(mscx);
+    if (svgCache.has(hash) || inFlightSvgs.has(hash) || seen.has(hash)) continue;
+    seen.add(hash);
+
+    let resFn!: (s: string) => void;
+    let rejFn!: (e: unknown) => void;
+    const promise = new Promise<string>((res, rej) => {
+      resFn = res;
+      rejFn = rej;
+    });
+    inFlightSvgs.set(hash, promise);
+    uniquePending.push({ hash, mscx, resolve: resFn, reject: rejFn });
+  }
+
+  if (uniquePending.length === 0) return;
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'msvcs-svgbatch-'));
+  try {
+    const jobs: Array<{ in: string; out: string }> = [];
+    for (let i = 0; i < uniquePending.length; i++) {
+      const inPath = path.join(tmpDir, `ex_${i}.mscx`);
+      const outPath = path.join(tmpDir, `ex_${i}.svg`);
+      await fs.writeFile(inPath, uniquePending[i].mscx, 'utf8');
+      jobs.push({ in: inPath, out: outPath });
+    }
+
+    const jobPath = path.join(tmpDir, 'job.json');
+    await fs.writeFile(jobPath, JSON.stringify(jobs), 'utf8');
+    await runSerialized(() =>
+      execFileAsync(binary, ['-T', '8', '-j', jobPath], {
+        timeout: 60000,
+        windowsHide: true,
+      })
+    );
+
+    const files = await fs.readdir(tmpDir);
+    for (let i = 0; i < uniquePending.length; i++) {
+      const item = uniquePending[i];
+      const svgFile =
+        files.find((f) => f === `ex_${i}-1.svg`) ??
+        files.find((f) => f === `ex_${i}.svg`);
+      if (svgFile) {
+        const svg = await fs.readFile(path.join(tmpDir, svgFile), 'utf8');
+        svgCache.set(item.hash, svg);
+        item.resolve(svg);
+      } else {
+        item.reject(new Error(`Missing SVG output for excerpt ${i}`));
+      }
+      inFlightSvgs.delete(item.hash);
+    }
+  } catch (err) {
+    for (const item of uniquePending) {
+      inFlightSvgs.delete(item.hash);
+      item.reject(err);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Renders a batch of full-score layouts (multi-page SVGs + `.mpos` coordinates) in a SINGLE
+ * MuseScore 4 process launch (`MuseScore4.exe -j job.json`). Used for speculative
+ * background pre-rendering when a user clicks a conflict so Accept/Preview is a ~5ms cache hit!
+ */
+export async function preRenderLayoutsBatch(mscxList: string[]): Promise<void> {
+  const binary = await findMuseScoreBinary();
+  if (!binary) return;
+
+  const uniquePending: Array<{
+    hash: string;
+    mscx: string;
+    resolve: (l: RenderedScoreLayout) => void;
+    reject: (e: unknown) => void;
+  }> = [];
+  const seen = new Set<string>();
+
+  for (const mscx of mscxList) {
+    const hash = hashMscx(mscx);
+    if (layoutCache.has(hash) || inFlightLayouts.has(hash) || seen.has(hash)) continue;
+    seen.add(hash);
+
+    let resFn!: (l: RenderedScoreLayout) => void;
+    let rejFn!: (e: unknown) => void;
+    const promise = new Promise<RenderedScoreLayout>((res, rej) => {
+      resFn = res;
+      rejFn = rej;
+    });
+    inFlightLayouts.set(hash, promise);
+    uniquePending.push({ hash, mscx, resolve: resFn, reject: rejFn });
+  }
+
+  if (uniquePending.length === 0) return;
+
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'msvcs-layoutbatch-'));
+  try {
+    const jobs: Array<{ in: string; out: string[] }> = [];
+    for (let i = 0; i < uniquePending.length; i++) {
+      const inPath = path.join(tmpDir, `score_${i}.mscx`);
+      const svgOut = path.join(tmpDir, `page_${i}.svg`);
+      const mposOut = path.join(tmpDir, `pos_${i}.mpos`);
+      await fs.writeFile(inPath, uniquePending[i].mscx, 'utf8');
+      jobs.push({ in: inPath, out: [svgOut, mposOut] });
+    }
+
+    const jobPath = path.join(tmpDir, 'job.json');
+    await fs.writeFile(jobPath, JSON.stringify(jobs), 'utf8');
+    await runSerialized(() =>
+      execFileAsync(binary, ['-j', jobPath], {
+        timeout: 60000,
+        windowsHide: true,
+      })
+    );
+
+    for (let i = 0; i < uniquePending.length; i++) {
+      const item = uniquePending[i];
+      const layout = await buildLayoutFromDir(
+        item.mscx,
+        tmpDir,
+        `page_${i}`,
+        path.join(tmpDir, `pos_${i}.mpos`)
+      );
+      layoutCache.set(item.hash, layout);
+      item.resolve(layout);
+      inFlightLayouts.delete(item.hash);
+    }
+  } catch (err) {
+    for (const item of uniquePending) {
+      inFlightLayouts.delete(item.hash);
+      item.reject(err);
+    }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export async function renderMscxToSvg(mscx: string): Promise<string> {
+  const hash = hashMscx(mscx);
+  const cached = svgCache.get(hash);
   if (cached) return cached;
+
+  const pending = inFlightSvgs.get(hash);
+  if (pending) return pending;
 
   const binary = await findMuseScoreBinary();
   if (!binary) {
@@ -289,95 +478,29 @@ export async function renderScoreWithLayout(mscx: string): Promise<RenderedScore
     );
   }
 
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'msvcs-layout-'));
-  const inPath = path.join(tmpDir, 'score.mscx');
-  const svgOut = path.join(tmpDir, 'page.svg');
-  const mposOut = path.join(tmpDir, 'pos.mpos');
-  const jobPath = path.join(tmpDir, 'job.json');
+  await preRenderExcerptsBatch([mscx]);
+  const result = svgCache.get(hash);
+  if (!result) throw new Error('Failed to render excerpt SVG.');
+  return result;
+}
 
-  try {
-    await fs.writeFile(inPath, mscx, 'utf8');
-    await fs.writeFile(
-      jobPath,
-      JSON.stringify([{ in: inPath, out: [svgOut, mposOut] }]),
-      'utf8'
+export async function renderScoreWithLayout(mscx: string): Promise<RenderedScoreLayout> {
+  const hash = hashMscx(mscx);
+  const cached = layoutCache.get(hash);
+  if (cached) return cached;
+
+  const pending = inFlightLayouts.get(hash);
+  if (pending) return pending;
+
+  const binary = await findMuseScoreBinary();
+  if (!binary) {
+    throw new Error(
+      'MuseScore 4 binary not found. Set MUSESCORE_BIN or install MuseScore Studio 4.'
     );
-
-    await execFileAsync(binary, ['-j', jobPath], {
-      timeout: 45000,
-      windowsHide: true,
-    });
-
-    const files = await fs.readdir(tmpDir);
-    const svgFiles = files
-      .filter((f) => /^page-\d+\.svg$/i.test(f) || f.toLowerCase() === 'page.svg')
-      .sort((a, b) => {
-        const na = Number(a.match(/\d+/)?.[0] ?? '1');
-        const nb = Number(b.match(/\d+/)?.[0] ?? '1');
-        return na - nb;
-      });
-
-    const pages: RenderedPage[] = [];
-    const pageStaffBands: Array<Array<{ xMin: number; xMax: number; top: number; bottom: number }>> = [];
-
-    for (let i = 0; i < svgFiles.length; i++) {
-      const svg = await fs.readFile(path.join(tmpDir, svgFiles[i]), 'utf8');
-      pages.push({
-        page: i,
-        viewBox: parseSvgViewBox(svg),
-        svg,
-      });
-      pageStaffBands.push(extractStaffBandsOnPage(svg));
-    }
-
-    let rawElements: RawMposElement[] = [];
-    try {
-      const mposXml = await fs.readFile(mposOut, 'utf8');
-      rawElements = parseMposElements(mposXml);
-    } catch {
-      rawElements = [];
-    }
-
-    // Calibrate MPOS -> SVG viewBox coordinate ratio dynamically (MuseScore 4 default is 12.0)
-    let scale = 12;
-    const firstEl = rawElements[0];
-    const firstBand = pageStaffBands[0]?.[0];
-    if (firstEl && firstBand && firstBand.xMin > 0 && firstEl.x > 0) {
-      const measuredRatio = firstEl.x / firstBand.xMin;
-      if (measuredRatio > 1 && measuredRatio < 100) {
-        scale = measuredRatio;
-      }
-    }
-
-    const measures: MeasureBox[] = rawElements.map((el) => {
-      const x = el.x / scale;
-      const y = el.y / scale;
-      const width = el.sx / scale;
-      const height = el.sy / scale;
-
-      const bandsOnPage = pageStaffBands[el.page] ?? [];
-      const matchingBands = bandsOnPage
-        .filter((b) => b.top >= y - 120 && b.bottom <= y + height + 120)
-        .map((b) => ({ top: b.top, bottom: b.bottom }));
-
-      return {
-        measureIndex: el.id,
-        page: el.page,
-        x,
-        y,
-        width,
-        height,
-        staffBands: matchingBands.length > 0 ? matchingBands : [{ top: y, bottom: y + height }],
-      };
-    });
-
-    const firstSystemTopY = measures[0]?.y ?? 2000;
-    const headerTexts = extractHeaderTextBoxes(mscx, pages[0]?.svg, firstSystemTopY);
-
-    const result: RenderedScoreLayout = { pages, measures, headerTexts };
-    layoutCache.set(hash, result);
-    return result;
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
   }
+
+  await preRenderLayoutsBatch([mscx]);
+  const result = layoutCache.get(hash);
+  if (!result) throw new Error('Failed to render score layout.');
+  return result;
 }
