@@ -62,12 +62,13 @@ export function MeasureCropSvg({
     }
     if (selected.length === 0) return [];
 
-    // Group contiguous measures on the same page & system row
+    // Group contiguous measures on the same page & system row, wrapping long continuous rows at 4 bars
     const systemGroups: MeasureBox[][] = [];
     for (const box of selected) {
       const prev = systemGroups[systemGroups.length - 1];
       if (
         prev &&
+        prev.length < 4 &&
         prev[0].page === box.page &&
         Math.abs(prev[0].y - box.y) < 120
       ) {

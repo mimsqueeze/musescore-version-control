@@ -132,3 +132,70 @@ export function buildMeasureExcerpt(fullMscx: string, options: ExcerptOptions): 
 
   return formatXml(serializeNode(doc));
 }
+
+/**
+ * Converts any .mscx score into a single continuous horizontal panoramic system
+ * (MuseScore "Continuous View" style) by stripping manual line/page breaks and
+ * expanding <pageWidth> proportionally to the measure count while left-aligning
+ * header text so the title sits immediately above measure 1.
+ */
+export function buildContinuousScore(fullMscx: string): string {
+  const doc = parseMscx(fullMscx);
+  const scoreEl = getScoreElement(doc);
+  const staves = getScoreStaves(doc);
+
+  let measureCount = 0;
+  for (const staffEl of staves) {
+    const measures = getChildElements(staffEl, 'Measure');
+    measureCount = Math.max(measureCount, measures.length);
+    for (const m of measures) {
+      for (const lb of getChildElements(m, 'LayoutBreak')) {
+        m.removeChild(lb);
+      }
+    }
+  }
+
+  let styleEl = getFirstChildElement(scoreEl, 'Style');
+  if (!styleEl) {
+    styleEl = doc.createElement('Style');
+    scoreEl.insertBefore(styleEl, scoreEl.firstChild);
+  }
+
+  const widthInches = Math.max(11, Math.min(240, measureCount * 1.65 + 2.5));
+  const heightInches = Math.max(4.6, 2.2 + staves.length * 1.35);
+
+  const overrides: Record<string, string> = {
+    pageWidth: widthInches.toFixed(2),
+    pageHeight: heightInches.toFixed(2),
+    pagePrintableWidth: (widthInches - 0.8).toFixed(2),
+    pageEvenLeftMargin: '0.4',
+    pageOddLeftMargin: '0.4',
+    pageEvenTopMargin: '0.35',
+    pageEvenBottomMargin: '0.35',
+    pageOddTopMargin: '0.35',
+    pageOddBottomMargin: '0.35',
+    lastSystemFillLimit: '0',
+    titleAlign: 'left,top',
+    titlePosition: 'left',
+    subTitleAlign: 'left,top',
+    subTitlePosition: 'left',
+    composerAlign: 'left,bottom',
+    composerPosition: 'left',
+    lyricistAlign: 'left,bottom',
+    lyricistPosition: 'left',
+  };
+
+  for (const [tag, val] of Object.entries(overrides)) {
+    const existing = getFirstChildElement(styleEl, tag);
+    if (existing) {
+      while (existing.firstChild) existing.removeChild(existing.firstChild);
+      existing.appendChild(doc.createTextNode(val));
+    } else {
+      const el = doc.createElement(tag);
+      el.appendChild(doc.createTextNode(val));
+      styleEl.appendChild(el);
+    }
+  }
+
+  return formatXml(serializeNode(doc));
+}

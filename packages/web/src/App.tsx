@@ -5,13 +5,15 @@ import {
   CheckCircle2,
   Eye,
   FileMusic,
+  FileText,
+  GalleryHorizontalEnd,
   GitMerge,
   Moon,
   RotateCcw,
   Sun,
   X,
 } from 'lucide-react';
-import { InteractiveScoreCanvas } from './components/InteractiveScoreCanvas.tsx';
+import { ARCHIVAL_PAPER, InteractiveScoreCanvas } from './components/InteractiveScoreCanvas.tsx';
 import { MeasureCropSvg } from './components/MeasureCropSvg.tsx';
 import type {
   ConflictChoice,
@@ -20,25 +22,41 @@ import type {
   MergeSessionState,
 } from './types.ts';
 
-const PAPER_PRESETS = [
-  { id: 'parchment', label: 'Warm Paper', color: '#f8f4e8' },
-  { id: 'cream', label: 'Antique Cream', color: '#f3ebd8' },
-  { id: 'white', label: 'Pure White', color: '#ffffff' },
-] as const;
+type LayoutMode = 'continuous' | 'page';
 
 export default function App() {
   const [state, setState] = useState<MergeSessionState | null>(null);
-  const [bundle, setBundle] = useState<LayoutsBundle | null>(null);
-  const [bundleError, setBundleError] = useState<string | null>(null);
+  const [bundles, setBundles] = useState<Partial<Record<LayoutMode, LayoutsBundle>>>({});
+  const [bundleErrors, setBundleErrors] = useState<Partial<Record<LayoutMode, string>>>({});
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>('continuous');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [paperColor, setPaperColor] = useState<string>('#f8f4e8');
   const [previewChoice, setPreviewChoice] = useState<ConflictChoice | null>(null);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isDark = theme === 'dark';
+
+  const fetchBundleForMode = useCallback((mode: LayoutMode) => {
+    fetch(`/api/layouts-bundle?mode=${mode}`)
+      .then(async (r) => {
+        if (!r.ok) {
+          const b = await r.json().catch(() => ({}));
+          throw new Error(b.error ?? `Bundle load failed (${r.status})`);
+        }
+        return (await r.json()) as LayoutsBundle;
+      })
+      .then((b) => {
+        setBundles((prev) => ({ ...prev, [mode]: b }));
+      })
+      .catch((e) => {
+        setBundleErrors((prev) => ({
+          ...prev,
+          [mode]: e instanceof Error ? e.message : 'Failed to load layouts',
+        }));
+      });
+  }, []);
 
   const loadState = useCallback(async () => {
     try {
@@ -49,27 +67,31 @@ export default function App() {
       setSelectedId((prev) => prev ?? data.conflicts[0]?.id ?? null);
 
       if (data.museScoreAvailable) {
-        fetch('/api/layouts-bundle')
-          .then(async (r) => {
-            if (!r.ok) {
-              const b = await r.json().catch(() => ({}));
-              throw new Error(b.error ?? `Bundle load failed (${r.status})`);
-            }
-            return (await r.json()) as LayoutsBundle;
-          })
-          .then((b) => setBundle(b))
-          .catch((e) =>
-            setBundleError(e instanceof Error ? e.message : 'Failed to load layouts')
-          );
+        fetchBundleForMode('continuous');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to connect to merge server');
     }
-  }, []);
+  }, [fetchBundleForMode]);
 
   useEffect(() => {
     loadState();
   }, [loadState]);
+
+  // Lazily fetch page/continuous layout bundle the first time the user toggles to it
+  useEffect(() => {
+    if (!state?.museScoreAvailable) return;
+    if (!bundles[layoutMode] && !bundleErrors[layoutMode]) {
+      fetchBundleForMode(layoutMode);
+    }
+  }, [layoutMode, state?.museScoreAvailable, bundles, bundleErrors, fetchBundleForMode]);
+
+  const activeBundle = bundles[layoutMode] ?? null;
+  const activeBundleError = bundleErrors[layoutMode] ?? null;
+
+  // Use page layout for inspector phrase crops if loaded (wraps long 8-bar phrases neatly into 2 rows);
+  // otherwise crop directly from continuous bundle (splits into neat 4-bar chunks!)
+  const inspectorBundle = bundles.page ?? bundles.continuous ?? null;
 
   const selectedConflict: MergeConflict | undefined = useMemo(
     () => state?.conflicts.find((c) => c.id === selectedId),
@@ -297,6 +319,46 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Horizontal vs Page Format Toggle */}
+          <div
+            className={`flex rounded-lg border p-0.5 text-xs ${
+              isDark
+                ? 'border-stone-800 bg-stone-900'
+                : 'border-stone-200 bg-stone-100/80'
+            }`}
+          >
+            <button
+              onClick={() => setLayoutMode('continuous')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+                layoutMode === 'continuous'
+                  ? isDark
+                    ? 'bg-stone-700 text-white'
+                    : 'bg-white text-stone-900 shadow-2xs'
+                  : isDark
+                    ? 'text-stone-400 hover:text-stone-200'
+                    : 'text-stone-500 hover:text-stone-800'
+              }`}
+            >
+              <GalleryHorizontalEnd className="h-3.5 w-3.5" />
+              Horizontal
+            </button>
+            <button
+              onClick={() => setLayoutMode('page')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition ${
+                layoutMode === 'page'
+                  ? isDark
+                    ? 'bg-stone-700 text-white'
+                    : 'bg-white text-stone-900 shadow-2xs'
+                  : isDark
+                    ? 'text-stone-400 hover:text-stone-200'
+                    : 'text-stone-500 hover:text-stone-800'
+              }`}
+            >
+              <FileText className="h-3.5 w-3.5" />
+              Page
+            </button>
+          </div>
+
           <button
             onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
             title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
@@ -501,65 +563,38 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Center Full-Score Manuscript */}
-        <main className="flex-1 overflow-y-auto px-8 py-5">
-          <div className="mx-auto max-w-5xl space-y-3.5">
-            {/* Compact Legend & Paper Tint Swatches */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div
-                className={`flex items-center gap-4 text-xs ${
-                  isDark ? 'text-stone-400' : 'text-stone-600'
-                }`}
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs bg-amber-600" />
-                  3-Way
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs bg-indigo-600" />
-                  {state.oursLabel}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs bg-teal-600" />
-                  {state.theirsLabel}
-                </span>
-              </div>
-
-              <div
-                className={`flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] ${
-                  isDark
-                    ? 'border-stone-800 bg-stone-900 text-stone-400'
-                    : 'border-stone-300/80 bg-[#fcfbf7] text-stone-600'
-                }`}
-              >
-                <span>Paper</span>
-                <div className="flex items-center gap-1.5">
-                  {PAPER_PRESETS.map((preset) => (
-                    <button
-                      key={preset.id}
-                      onClick={() => setPaperColor(preset.color)}
-                      title={`${preset.label} (${preset.color})`}
-                      className={`h-3.5 w-3.5 rounded-full border transition ${
-                        paperColor === preset.color
-                          ? 'scale-110 border-stone-900 ring-2 ring-amber-500/40'
-                          : 'border-stone-400/70 hover:scale-105'
-                      }`}
-                      style={{ backgroundColor: preset.color }}
-                    />
-                  ))}
-                </div>
-              </div>
+        {/* Center Score Viewport */}
+        <main className="min-w-0 flex-1 overflow-y-auto px-7 py-5">
+          <div className={layoutMode === 'page' ? 'mx-auto max-w-5xl space-y-3.5' : 'space-y-3.5'}>
+            {/* Compact Legend */}
+            <div
+              className={`flex items-center gap-4 text-xs ${
+                isDark ? 'text-stone-400' : 'text-stone-600'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-xs bg-amber-600" />
+                3-Way
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-xs bg-indigo-600" />
+                {state.oursLabel}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-xs bg-teal-600" />
+                {state.theirsLabel}
+              </span>
             </div>
 
             <InteractiveScoreCanvas
-              bundle={bundle}
-              bundleError={bundleError}
+              bundle={activeBundle}
+              bundleError={activeBundleError}
+              layoutMode={layoutMode}
               staves={state.staves}
               conflicts={state.conflicts}
               resolutions={state.resolutions}
               selectedConflictId={selectedConflict?.id ?? null}
               previewChoice={previewChoice}
-              paperColor={paperColor}
               oursLabel={state.oursLabel}
               theirsLabel={state.theirsLabel}
               isDark={isDark}
@@ -690,16 +725,16 @@ export default function App() {
 
                     {selectedConflict.kind === 'measure' ? (
                       <MeasureCropSvg
-                        layout={bundle ? bundle[opt] : null}
+                        layout={inspectorBundle ? inspectorBundle[opt] : null}
                         staffIndex={staffIndexById.get(selectedConflict.staffId ?? '') ?? 0}
                         startMeasureIndex={selectedConflict.measureIndex ?? 0}
                         endMeasureIndex={selectedConflict.endMeasureIndex}
-                        paperColor={paperColor}
+                        paperColor={ARCHIVAL_PAPER}
                       />
                     ) : (
                       <div
                         className="rounded-lg border border-stone-300/70 p-3.5 font-serif text-base font-semibold text-stone-900"
-                        style={{ backgroundColor: paperColor }}
+                        style={{ backgroundColor: ARCHIVAL_PAPER }}
                       >
                         {meta.summary}
                       </div>

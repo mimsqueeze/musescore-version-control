@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buildContinuousScore,
   buildMeasureExcerpt,
   mergeScores,
   packMscz,
@@ -69,14 +70,33 @@ export async function startResolverServer(
     session.theirsMscx
   );
 
-  // Pre-warm ONLY the 3 static source layouts (base, ours, theirs) in ONE single batched
-  // MuseScore 4 launch! The frontend composites measure & title patches from these 3 SVGs
-  // in 0ms client-side—no re-renders needed when clicking Preview, Accept, Keep Base, or Reset.
-  const bundleReadyPromise = museScoreBin
-    ? preRenderLayoutsBatch([session.baseMscx, session.oursMscx, session.theirsMscx]).catch(
-        () => {}
-      )
+  // Pre-build continuous horizontal variants of the 3 static source scores
+  const continuousBaseMscx = buildContinuousScore(session.baseMscx);
+  const continuousOursMscx = buildContinuousScore(session.oursMscx);
+  const continuousTheirsMscx = buildContinuousScore(session.theirsMscx);
+
+  // Pre-warm the default horizontal continuous layouts (base, ours, theirs) in ONE batched
+  // MuseScore 4 launch; Page mode warms lazily on first toggle and caches in RAM.
+  const continuousBundleReady = museScoreBin
+    ? preRenderLayoutsBatch([
+        continuousBaseMscx,
+        continuousOursMscx,
+        continuousTheirsMscx,
+      ]).catch(() => {})
     : Promise.resolve();
+
+  let pageBundleReady: Promise<void> | null = null;
+  function ensurePageBundleReady(): Promise<void> {
+    if (!museScoreBin) return Promise.resolve();
+    if (!pageBundleReady) {
+      pageBundleReady = preRenderLayoutsBatch([
+        session.baseMscx,
+        session.oursMscx,
+        session.theirsMscx,
+      ]).catch(() => {});
+    }
+    return pageBundleReady;
+  }
 
   let savedOutputPath: string | null = null;
 
@@ -141,13 +161,24 @@ export async function startResolverServer(
       }
 
       if (reqUrl.pathname === '/api/layouts-bundle' && req.method === 'GET') {
-        await bundleReadyPromise;
-        const [base, ours, theirs] = await Promise.all([
-          renderScoreWithLayout(session.baseMscx),
-          renderScoreWithLayout(session.oursMscx),
-          renderScoreWithLayout(session.theirsMscx),
-        ]);
-        sendJson(res, 200, { base, ours, theirs });
+        const mode = reqUrl.searchParams.get('mode') === 'page' ? 'page' : 'continuous';
+        if (mode === 'page') {
+          await ensurePageBundleReady();
+          const [base, ours, theirs] = await Promise.all([
+            renderScoreWithLayout(session.baseMscx),
+            renderScoreWithLayout(session.oursMscx),
+            renderScoreWithLayout(session.theirsMscx),
+          ]);
+          sendJson(res, 200, { base, ours, theirs });
+        } else {
+          await continuousBundleReady;
+          const [base, ours, theirs] = await Promise.all([
+            renderScoreWithLayout(continuousBaseMscx),
+            renderScoreWithLayout(continuousOursMscx),
+            renderScoreWithLayout(continuousTheirsMscx),
+          ]);
+          sendJson(res, 200, { base, ours, theirs });
+        }
         return;
       }
 

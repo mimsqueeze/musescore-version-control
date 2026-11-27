@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { Loader2, Music2 } from 'lucide-react';
 import { extractSvgInnerMarkup, tintMuseScoreSvg } from './MeasureCropSvg.tsx';
 import type {
@@ -10,15 +10,17 @@ import type {
   StaffInfo,
 } from '../types.ts';
 
+export const ARCHIVAL_PAPER = '#f8f4e8';
+
 interface InteractiveScoreCanvasProps {
   bundle: LayoutsBundle | null;
   bundleError: string | null;
+  layoutMode: 'continuous' | 'page';
   staves: StaffInfo[];
   conflicts: MergeConflict[];
   resolutions: Record<string, ConflictChoice>;
   selectedConflictId: string | null;
   previewChoice: ConflictChoice | null;
-  paperColor: string;
   oursLabel: string;
   theirsLabel: string;
   isDark: boolean;
@@ -93,18 +95,20 @@ function getBoxVisuals(
 export function InteractiveScoreCanvas({
   bundle,
   bundleError,
+  layoutMode,
   staves,
   conflicts,
   resolutions,
   selectedConflictId,
   previewChoice,
-  paperColor,
   oursLabel,
   theirsLabel,
   isDark,
   museScoreAvailable,
   onSelectConflict,
 }: InteractiveScoreCanvasProps) {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+
   const pageInners = useMemo(() => {
     if (!bundle) return null;
     return {
@@ -116,12 +120,49 @@ export function InteractiveScoreCanvas({
 
   const tintedBasePages = useMemo(() => {
     if (!bundle) return [];
-    return bundle.base.pages.map((p) => tintMuseScoreSvg(p.svg, paperColor));
-  }, [bundle, paperColor]);
+    return bundle.base.pages.map((p) => tintMuseScoreSvg(p.svg, ARCHIVAL_PAPER));
+  }, [bundle]);
+
+  // Smoothly scroll the horizontal ribbon to center the selected conflict when clicked in sidebar
+  useEffect(() => {
+    if (layoutMode !== 'continuous' || !bundle || !selectedConflictId) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const conflict = conflicts.find((c) => c.id === selectedConflictId);
+    const page0 = bundle.base.pages[0];
+    if (!conflict || !page0 || page0.viewBox.width <= 0) return;
+
+    let targetCenterX = 0;
+    if (conflict.kind === 'measure' && conflict.measureIndex !== undefined) {
+      const startBox = bundle.base.measures.find(
+        (m) => m.measureIndex === conflict.measureIndex
+      );
+      const endBox = bundle.base.measures.find(
+        (m) => m.measureIndex === (conflict.endMeasureIndex ?? conflict.measureIndex)
+      );
+      if (startBox && endBox) {
+        targetCenterX = (startBox.x + endBox.x + endBox.width) / 2;
+      }
+    } else if (conflict.kind === 'text' && conflict.textStyle) {
+      const hBox = bundle.base.headerTexts.find((h) => h.style === conflict.textStyle);
+      if (hBox) targetCenterX = hBox.x + hBox.width / 2;
+    }
+
+    const ratio = targetCenterX / page0.viewBox.width;
+    const scrollTarget = Math.max(
+      0,
+      ratio * container.scrollWidth - container.clientWidth * 0.42
+    );
+    container.scrollTo({ left: scrollTarget, behavior: 'smooth' });
+  }, [selectedConflictId, layoutMode, bundle, conflicts]);
 
   if (!museScoreAvailable) {
     return (
-      <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-stone-300 bg-[#f8f4e8] p-10 text-sm text-stone-600">
+      <div
+        className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-stone-300 p-10 text-sm text-stone-600"
+        style={{ backgroundColor: ARCHIVAL_PAPER }}
+      >
         <Music2 className="h-5 w-5" />
         <span>Install MuseScore Studio 4 to enable full-score overlays.</span>
       </div>
@@ -139,12 +180,13 @@ export function InteractiveScoreCanvas({
   if (!bundle || !pageInners) {
     return (
       <div
-        className="flex min-h-[420px] flex-col items-center justify-center gap-3 rounded-xl border border-stone-300/80 p-8 text-stone-600 shadow-sm"
-        style={{ backgroundColor: paperColor }}
+        className="flex min-h-[380px] flex-col items-center justify-center gap-3 rounded-xl border border-stone-300/80 p-8 text-stone-600 shadow-sm"
+        style={{ backgroundColor: ARCHIVAL_PAPER }}
       >
         <Loader2 className="h-6 w-6 animate-spin text-stone-700" />
         <span className="font-serif text-base font-medium text-stone-800">
-          Engraving score with MuseScore Studio 4...
+          Engraving {layoutMode === 'continuous' ? 'horizontal' : 'page'} score with MuseScore
+          Studio 4...
         </span>
       </div>
     );
@@ -202,23 +244,44 @@ export function InteractiveScoreCanvas({
     return resolutions[conflict.id] ?? 'base';
   }
 
+  const isContinuous = layoutMode === 'continuous';
+
   return (
-    <div className="relative space-y-6">
+    <div
+      ref={scrollContainerRef}
+      className={
+        isContinuous
+          ? 'overflow-x-auto pb-4'
+          : 'relative space-y-6'
+      }
+    >
       {bundle.base.pages.map((page, pageIdx) => {
         const vb = page.viewBox;
+        // In horizontal mode, size by comfortable fixed vertical scale (~540px tall) so notes are crisp and scrollable
+        const continuousHeightPx = 540;
+        const continuousWidthPx = Math.max(
+          900,
+          Math.round((vb.width / Math.max(1, vb.height)) * continuousHeightPx)
+        );
+
         return (
           <div
-            key={page.page}
+            key={`${layoutMode}-${page.page}`}
             className={`relative overflow-hidden rounded-xl border ${
               isDark
                 ? 'border-stone-700/80 shadow-[0_16px_44px_-12px_rgba(0,0,0,0.6)]'
                 : 'border-stone-300/90 shadow-[0_12px_36px_-12px_rgba(41,37,36,0.18),0_2px_6px_rgba(41,37,36,0.06)]'
             }`}
-            style={{ backgroundColor: paperColor }}
+            style={{
+              backgroundColor: ARCHIVAL_PAPER,
+              ...(isContinuous
+                ? { width: `${continuousWidthPx}px`, height: `${continuousHeightPx}px` }
+                : {}),
+            }}
           >
             {/* Tinted Base MuseScore Engraved SVG */}
             <div
-              className="score-svg-full select-none"
+              className={isContinuous ? 'h-full w-full select-none [&>svg]:h-full [&>svg]:w-full' : 'score-svg-full select-none'}
               dangerouslySetInnerHTML={{ __html: tintedBasePages[pageIdx] ?? page.svg }}
             />
 
@@ -241,8 +304,12 @@ export function InteractiveScoreCanvas({
                 const bandBottom =
                   Math.max(baseBox.y + baseBox.height, srcBox.y + srcBox.height) + 110;
                 const bandHeight = bandBottom - bandTop;
-                const bandX = vb.x + 250;
-                const bandW = vb.width - 500;
+                const bandX = Math.max(vb.x, Math.min(baseBox.x, srcBox.x) - 200);
+                const bandRight = Math.min(
+                  vb.x + vb.width,
+                  Math.max(baseBox.x + baseBox.width, srcBox.x + srcBox.width) + 400
+                );
+                const bandW = Math.max(100, bandRight - bandX);
                 const srcInner = pageInners[activeVer][srcBox.page] ?? '';
 
                 return (
@@ -252,7 +319,7 @@ export function InteractiveScoreCanvas({
                       y={bandTop}
                       width={bandW}
                       height={bandHeight}
-                      fill={paperColor}
+                      fill={ARCHIVAL_PAPER}
                     />
                     <svg
                       x={bandX}
@@ -266,7 +333,7 @@ export function InteractiveScoreCanvas({
                 );
               })}
 
-              {/* 2. Patched Measures (individually per measure across single bars or multi-bar phrases) */}
+              {/* 2. Patched Measures */}
               {measureConflicts.map((conflict) => {
                 const activeVer = effectiveVersionFor(conflict);
                 if (activeVer === 'base') return null;
@@ -287,7 +354,7 @@ export function InteractiveScoreCanvas({
                         y={dst.y}
                         width={Math.max(0, dst.width - 20)}
                         height={dst.height}
-                        fill={paperColor}
+                        fill={ARCHIVAL_PAPER}
                       />
                       {staffLineYs.map((ly, idx) => (
                         <line
@@ -335,16 +402,16 @@ export function InteractiveScoreCanvas({
                   theirsLabel
                 );
 
-                const padX = 180;
-                const padY = 95;
+                const padX = 160;
+                const padY = 85;
                 const rx = box.x - padX;
                 const ry = box.y - padY;
                 const rw = box.width + padX * 2;
                 const rh = box.height + padY * 2;
                 const pillWidth = Math.max(badgeText.length * 80 + 115, 1120);
-                const pillHeight = 198;
+                const pillHeight = 194;
                 const pillX = rx + 20;
-                const pillY = Math.max(vb.y + 20, ry - pillHeight - 24);
+                const pillY = Math.max(vb.y + 18, ry - pillHeight - 20);
 
                 return (
                   <g
@@ -368,14 +435,14 @@ export function InteractiveScoreCanvas({
                       y={pillY}
                       width={pillWidth}
                       height={pillHeight}
-                      rx={54}
+                      rx={52}
                       fill={badgeBg}
                     />
                     <text
-                      x={pillX + 56}
-                      y={pillY + 134}
+                      x={pillX + 54}
+                      y={pillY + 132}
                       fill="#fafaf9"
-                      fontSize={104}
+                      fontSize={102}
                       fontWeight={700}
                       letterSpacing="2.5"
                       fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
@@ -386,7 +453,7 @@ export function InteractiveScoreCanvas({
                 );
               })}
 
-              {/* 4. Clickable Measure & Phrase Highlight Boxes (one seamless box per system row!) */}
+              {/* 4. Clickable Measure & Phrase Highlight Boxes */}
               {measureConflicts.map((conflict) => {
                 const indices = getConflictMeasureRange(conflict);
                 const startNum = conflict.measureNumber ?? 1;
@@ -406,7 +473,6 @@ export function InteractiveScoreCanvas({
                   theirsLabel
                 );
 
-                // Group phrase measures by system row on this page
                 const rectsOnPage = indices
                   .map((mIdx) => getSingleMeasureRect('base', mIdx, conflict.staffId!))
                   .filter((r): r is NonNullable<typeof r> => Boolean(r && r.page === page.page));
@@ -423,7 +489,6 @@ export function InteractiveScoreCanvas({
                   }
                 }
 
-                // Only show the full pill badge on the very first row of the phrase across the whole score
                 const firstGlobalRect = getSingleMeasureRect(
                   'base',
                   indices[0],
