@@ -28,6 +28,7 @@ import type {
   LayoutsBundle,
   MergeConflict,
   MergeSessionState,
+  RenderedScoreLayout,
 } from './types.ts';
 
 type LayoutMode = 'continuous' | 'page';
@@ -38,6 +39,8 @@ export default function App() {
   const [state, setState] = useState<MergeSessionState | null>(null);
   const [bundles, setBundles] = useState<Partial<Record<LayoutMode, LayoutsBundle>>>({});
   const [bundleErrors, setBundleErrors] = useState<Partial<Record<LayoutMode, string>>>({});
+  const [exactLayouts, setExactLayouts] = useState<Record<string, RenderedScoreLayout>>({});
+  const [polishing, setPolishing] = useState(false);
   const [layoutMode, setLayoutMode] = useState<LayoutMode>('continuous');
   const [zoom, setZoom] = useState<number>(0.85);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -98,6 +101,72 @@ export default function App() {
   const activeBundle = bundles[layoutMode] ?? null;
   const activeBundleError = bundleErrors[layoutMode] ?? null;
   const inspectorBundle = bundles.page ?? bundles.continuous ?? null;
+
+  // Compute canonical key of non-base resolutions so we can seamlessly polish with true MuseScore engraving
+  const nonBaseResolutions = useMemo(() => {
+    const out: Record<string, ConflictChoice> = {};
+    if (!state) return out;
+    for (const [k, v] of Object.entries(state.resolutions).sort(([a], [b]) => a.localeCompare(b))) {
+      if (v === 'ours' || v === 'theirs') out[k] = v;
+    }
+    return out;
+  }, [state]);
+
+  const hasNonBaseResolutions = Object.keys(nonBaseResolutions).length > 0;
+  const exactCacheKey = `${layoutMode}:${JSON.stringify(nonBaseResolutions)}`;
+  const activeExactLayout = hasNonBaseResolutions
+    ? exactLayouts[exactCacheKey] ?? null
+    : activeBundle?.base ?? null;
+
+  // Debounced background native MuseScore re-engraving:
+  // User sees 0ms instant clean patch immediately, and ~1s after pausing clicks,
+  // 100% genuine MuseScore 4 engraving (exact barlines, hairpins, slurs & spacing) swaps in!
+  useEffect(() => {
+    if (!state?.museScoreAvailable || !activeBundle || !hasNonBaseResolutions) {
+      setPolishing(false);
+      return;
+    }
+    if (exactLayouts[exactCacheKey]) {
+      setPolishing(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setPolishing(true);
+      const params = new URLSearchParams({
+        version: 'merged',
+        mode: layoutMode,
+        res: JSON.stringify(nonBaseResolutions),
+      });
+      fetch(`/api/layout?${params.toString()}`, { signal: controller.signal })
+        .then(async (r) => {
+          if (!r.ok) throw new Error(`Layout polish failed (${r.status})`);
+          return (await r.json()) as RenderedScoreLayout;
+        })
+        .then((layout) => {
+          setExactLayouts((prev) => ({ ...prev, [exactCacheKey]: layout }));
+          setPolishing(false);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setPolishing(false);
+        });
+    }, 450);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+      setPolishing(false);
+    };
+  }, [
+    state?.museScoreAvailable,
+    activeBundle,
+    hasNonBaseResolutions,
+    exactCacheKey,
+    exactLayouts,
+    layoutMode,
+    nonBaseResolutions,
+  ]);
 
   const selectedConflict: MergeConflict | undefined = useMemo(
     () => state?.conflicts.find((c) => c.id === selectedId),
@@ -807,6 +876,8 @@ export default function App() {
 
             <InteractiveScoreCanvas
               bundle={activeBundle}
+              exactLayout={activeExactLayout}
+              polishing={polishing}
               bundleError={activeBundleError}
               layoutMode={layoutMode}
               zoom={zoom}

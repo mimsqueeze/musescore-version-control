@@ -196,24 +196,22 @@ export async function startResolverServer(
 
       if (reqUrl.pathname === '/api/layout' && req.method === 'GET') {
         const version = reqUrl.searchParams.get('version') ?? 'merged';
-        const previewConflictId = reqUrl.searchParams.get('previewConflictId');
-        const previewChoice = reqUrl.searchParams.get('previewChoice') as
-          | 'ours'
-          | 'theirs'
-          | 'base'
-          | null;
+        const mode = reqUrl.searchParams.get('mode') === 'page' ? 'page' : 'continuous';
+        const resParam = reqUrl.searchParams.get('res');
 
         let sourceMscx: string;
         if (version === 'base') sourceMscx = session.baseMscx;
         else if (version === 'ours') sourceMscx = session.oursMscx;
         else if (version === 'theirs') sourceMscx = session.theirsMscx;
         else if (version === 'merged') {
-          const effectiveResolutions: ConflictResolutionMap = {
-            ...session.resolutions,
-            ...(previewConflictId && previewChoice
-              ? { [previewConflictId]: previewChoice }
-              : {}),
-          };
+          let effectiveResolutions: ConflictResolutionMap = session.resolutions;
+          if (resParam) {
+            try {
+              effectiveResolutions = JSON.parse(resParam) as ConflictResolutionMap;
+            } catch {
+              effectiveResolutions = session.resolutions;
+            }
+          }
           sourceMscx = mergeScores(
             session.baseMscx,
             session.oursMscx,
@@ -225,7 +223,9 @@ export async function startResolverServer(
           return;
         }
 
-        const layout = await renderScoreWithLayout(sourceMscx);
+        const mscxForMode =
+          mode === 'continuous' ? buildContinuousScore(sourceMscx) : sourceMscx;
+        const layout = await renderScoreWithLayout(mscxForMode);
         sendJson(res, 200, layout);
         return;
       }

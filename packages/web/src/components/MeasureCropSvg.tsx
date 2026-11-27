@@ -6,13 +6,21 @@ import type { MeasureBox, RenderedScoreLayout } from '../types.ts';
  * Strips the outer <svg ...>...</svg> wrapper and optional full-page white background path
  * so MuseScore vector primitives render transparently over custom paper tints (e.g. #f8f4e8).
  */
-export function extractSvgInnerMarkup(svg: string, stripBackground = true): string {
+export function extractSvgInnerMarkup(
+  svg: string,
+  stripBackground = true,
+  stripBarLines = false
+): string {
   const openEnd = svg.indexOf('>', svg.indexOf('<svg'));
   const closeStart = svg.lastIndexOf('</svg>');
   if (openEnd === -1 || closeStart === -1) return '';
   let inner = svg.slice(openEnd + 1, closeStart);
   if (stripBackground) {
     inner = inner.replace(/<path[^>]*fill="#ffffff"[^>]*\/>/i, '');
+  }
+  if (stripBarLines) {
+    // Strip source barlines during 0ms optimistic patching so Base's single aligned barlines never double up
+    inner = inner.replace(/<polyline[^>]*class="BarLine"[^>]*\/>/gi, '');
   }
   return inner;
 }

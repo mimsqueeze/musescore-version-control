@@ -7,6 +7,7 @@ import type {
   LayoutsBundle,
   MeasureBox,
   MergeConflict,
+  RenderedScoreLayout,
   StaffInfo,
 } from '../types.ts';
 
@@ -16,6 +17,9 @@ export const MAX_SCORE_ZOOM = 1.8;
 
 interface InteractiveScoreCanvasProps {
   bundle: LayoutsBundle | null;
+  /** Exact natively re-engraved MuseScore layout for the current resolutions, once ready */
+  exactLayout: RenderedScoreLayout | null;
+  polishing: boolean;
   bundleError: string | null;
   layoutMode: 'continuous' | 'page';
   zoom: number;
@@ -85,6 +89,8 @@ function getBoxVisuals(
 
 export function InteractiveScoreCanvas({
   bundle,
+  exactLayout,
+  polishing,
   bundleError,
   layoutMode,
   zoom,
@@ -104,19 +110,26 @@ export function InteractiveScoreCanvas({
   const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
   zoomRef.current = zoom;
 
+  // Strip BarLine from optimistic 0ms measure patch layers so Base's aligned single barlines never double up
   const pageInners = useMemo(() => {
     if (!bundle) return null;
     return {
-      base: bundle.base.pages.map((p) => extractSvgInnerMarkup(p.svg, true)),
-      ours: bundle.ours.pages.map((p) => extractSvgInnerMarkup(p.svg, true)),
-      theirs: bundle.theirs.pages.map((p) => extractSvgInnerMarkup(p.svg, true)),
+      base: bundle.base.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false)),
+      oursText: bundle.ours.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false)),
+      theirsText: bundle.theirs.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false)),
+      oursMeasures: bundle.ours.pages.map((p) => extractSvgInnerMarkup(p.svg, true, true)),
+      theirsMeasures: bundle.theirs.pages.map((p) => extractSvgInnerMarkup(p.svg, true, true)),
     };
   }, [bundle]);
 
-  const tintedBasePages = useMemo(() => {
-    if (!bundle) return [];
-    return bundle.base.pages.map((p) => tintMuseScoreSvg(p.svg, ARCHIVAL_PAPER));
-  }, [bundle]);
+  // Display exact natively re-engraved layout when ready; otherwise show Base + 0ms clean patches
+  const displayLayout = exactLayout ?? bundle?.base ?? null;
+  const usingExactLayout = Boolean(exactLayout);
+
+  const tintedDisplayPages = useMemo(() => {
+    if (!displayLayout) return [];
+    return displayLayout.pages.map((p) => tintMuseScoreSvg(p.svg, ARCHIVAL_PAPER));
+  }, [displayLayout]);
 
   // Apply cursor-anchored scroll adjustment right after zoom renders
   useEffect(() => {
@@ -244,7 +257,7 @@ export function InteractiveScoreCanvas({
         <div className="rounded-xl border border-rose-300 bg-rose-50 p-6 text-sm text-rose-800">
           {bundleError}
         </div>
-      ) : !bundle || !pageInners ? (
+      ) : !bundle || !pageInners || !displayLayout ? (
         <div
           className="flex min-h-[360px] flex-col items-center justify-center gap-3 rounded-xl border border-stone-300/80 p-8 text-stone-600 shadow-sm"
           style={{ backgroundColor: ARCHIVAL_PAPER }}
@@ -256,6 +269,13 @@ export function InteractiveScoreCanvas({
         </div>
       ) : (
         (() => {
+          const activeMeasureMap = new Map(
+            displayLayout.measures.map((m) => [m.measureIndex, m])
+          );
+          const activeHeaderMap = new Map(
+            displayLayout.headerTexts.map((h) => [h.style, h])
+          );
+
           const measureMaps: Record<ConflictChoice, Map<number, MeasureBox>> = {
             base: new Map(bundle.base.measures.map((m) => [m.measureIndex, m])),
             ours: new Map(bundle.ours.measures.map((m) => [m.measureIndex, m])),
@@ -276,12 +296,7 @@ export function InteractiveScoreCanvas({
             (c) => c.kind === 'text' && c.textStyle !== undefined
           );
 
-          function getSingleMeasureRect(
-            version: ConflictChoice,
-            measureIndex: number,
-            staffId: string
-          ) {
-            const mBox = measureMaps[version].get(measureIndex);
+          function buildRectFromMeasureBox(mBox: MeasureBox | undefined, staffId: string) {
             if (!mBox) return null;
             const sIdx = staffIndexById.get(staffId) ?? 0;
             const bands = mBox.staffBands;
@@ -292,8 +307,6 @@ export function InteractiveScoreCanvas({
             const gapAbove = prevBand ? band.top - prevBand.bottom : 9999;
             const gapBelow = nextBand ? nextBand.top - band.bottom : 9999;
 
-            // Generous vertical padding so Tempo, RehearsalMark, StaffText (pizz./dolce),
-            // slurs, fermatas, clefs, and dynamics (mp/mf/f/ff) are all unclipped
             const padTop = Math.min(450, Math.round(gapAbove * 0.47));
             const padBottom = Math.min(470, Math.round(gapBelow * 0.50));
             return {
@@ -306,6 +319,18 @@ export function InteractiveScoreCanvas({
               staffTop: band.top,
               staffBottom: band.bottom,
             };
+          }
+
+          function getSingleMeasureRect(
+            version: ConflictChoice,
+            measureIndex: number,
+            staffId: string
+          ) {
+            return buildRectFromMeasureBox(measureMaps[version].get(measureIndex), staffId);
+          }
+
+          function getDisplayMeasureRect(measureIndex: number, staffId: string) {
+            return buildRectFromMeasureBox(activeMeasureMap.get(measureIndex), staffId);
           }
 
           function getConflictMeasureRange(c: MergeConflict): number[] {
@@ -322,7 +347,14 @@ export function InteractiveScoreCanvas({
 
           return (
             <div className={isContinuous ? 'inline-flex flex-col gap-6' : 'space-y-6'}>
-              {bundle.base.pages.map((page, pageIdx) => {
+              {polishing && (
+                <div className="pointer-events-none fixed bottom-4 right-5 z-20 inline-flex items-center gap-1.5 rounded-full border border-stone-400/50 bg-stone-900/85 px-3 py-1 text-[11px] font-medium text-stone-100 shadow-md backdrop-blur">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Aligning exact engraving...
+                </div>
+              )}
+
+              {displayLayout.pages.map((page, pageIdx) => {
                 const vb = page.viewBox;
                 // Scale cleanly by zoom; taller base height for 4+ staves so every staff stays crisp
                 const baseContinuousHeight = Math.max(460, 220 + staves.length * 125);
@@ -350,7 +382,7 @@ export function InteractiveScoreCanvas({
                         : { width: `${pageWidthPx}px`, maxWidth: 'none' }),
                     }}
                   >
-                    {/* Tinted Base MuseScore Engraved SVG */}
+                    {/* Tinted MuseScore Engraved SVG (exact merged score once ready, or Base while patching) */}
                     <div
                       className={
                         isContinuous
@@ -358,114 +390,123 @@ export function InteractiveScoreCanvas({
                           : 'score-svg-full select-none'
                       }
                       dangerouslySetInnerHTML={{
-                        __html: tintedBasePages[pageIdx] ?? page.svg,
+                        __html: tintedDisplayPages[pageIdx] ?? page.svg,
                       }}
                     />
 
-                    {/* 0ms Instant Composited Patches + Clickable Highlight Overlays */}
+                    {/* Optimistic 0ms Patches (only while awaiting exact native re-engrave) + Clickable Overlays */}
                     <svg
                       viewBox={`${vb.x} ${vb.y} ${vb.width} ${vb.height}`}
                       className="pointer-events-none absolute inset-0 h-full w-full"
                       preserveAspectRatio="xMidYMid meet"
                     >
-                      {/* 1. Patched Header Texts */}
-                      {textConflicts.map((conflict) => {
-                        const activeVer = effectiveVersionFor(conflict);
-                        if (activeVer === 'base') return null;
+                      {/* 1. Optimistic 0ms Patched Header Texts (skipped once exactLayout is ready) */}
+                      {!usingExactLayout &&
+                        textConflicts.map((conflict) => {
+                          const activeVer = effectiveVersionFor(conflict);
+                          if (activeVer === 'base') return null;
 
-                        const baseBox = headerMaps.base.get(conflict.textStyle!);
-                        const srcBox = headerMaps[activeVer].get(conflict.textStyle!);
-                        if (!baseBox || !srcBox || baseBox.page !== page.page) return null;
+                          const baseBox = headerMaps.base.get(conflict.textStyle!);
+                          const srcBox = headerMaps[activeVer].get(conflict.textStyle!);
+                          if (!baseBox || !srcBox || baseBox.page !== page.page) return null;
 
-                        const bandTop = Math.min(baseBox.y, srcBox.y) - 110;
-                        const bandBottom =
-                          Math.max(baseBox.y + baseBox.height, srcBox.y + srcBox.height) + 110;
-                        const bandHeight = bandBottom - bandTop;
-                        const bandX = Math.max(vb.x, Math.min(baseBox.x, srcBox.x) - 200);
-                        const bandRight = Math.min(
-                          vb.x + vb.width,
-                          Math.max(baseBox.x + baseBox.width, srcBox.x + srcBox.width) + 400
-                        );
-                        const bandW = Math.max(100, bandRight - bandX);
-                        const srcInner = pageInners[activeVer][srcBox.page] ?? '';
-
-                        return (
-                          <g key={`patch-text-${conflict.id}`}>
-                            <rect
-                              x={bandX}
-                              y={bandTop}
-                              width={bandW}
-                              height={bandHeight}
-                              fill={ARCHIVAL_PAPER}
-                            />
-                            <svg
-                              x={bandX}
-                              y={bandTop}
-                              width={bandW}
-                              height={bandHeight}
-                              viewBox={`${bandX} ${bandTop} ${bandW} ${bandHeight}`}
-                              dangerouslySetInnerHTML={{ __html: srcInner }}
-                            />
-                          </g>
-                        );
-                      })}
-
-                      {/* 2. Patched Measures */}
-                      {measureConflicts.map((conflict) => {
-                        const activeVer = effectiveVersionFor(conflict);
-                        if (activeVer === 'base') return null;
-
-                        return getConflictMeasureRange(conflict).map((mIdx) => {
-                          const dst = getSingleMeasureRect('base', mIdx, conflict.staffId!);
-                          const src = getSingleMeasureRect(activeVer, mIdx, conflict.staffId!);
-                          if (!dst || !src || dst.page !== page.page) return null;
-
-                          const srcInner = pageInners[activeVer][src.page] ?? '';
-                          const lineGap = (dst.staffBottom - dst.staffTop) / 4;
-                          const staffLineYs = [0, 1, 2, 3, 4].map(
-                            (i) => dst.staffTop + i * lineGap
+                          const bandTop = Math.min(baseBox.y, srcBox.y) - 110;
+                          const bandBottom =
+                            Math.max(baseBox.y + baseBox.height, srcBox.y + srcBox.height) + 110;
+                          const bandHeight = bandBottom - bandTop;
+                          const bandX = Math.max(vb.x, Math.min(baseBox.x, srcBox.x) - 200);
+                          const bandRight = Math.min(
+                            vb.x + vb.width,
+                            Math.max(baseBox.x + baseBox.width, srcBox.x + srcBox.width) + 400
                           );
+                          const bandW = Math.max(100, bandRight - bandX);
+                          const srcInner =
+                            activeVer === 'ours'
+                              ? pageInners.oursText[srcBox.page] ?? ''
+                              : pageInners.theirsText[srcBox.page] ?? '';
 
                           return (
-                            <g key={`patch-m-${conflict.id}-${mIdx}`}>
+                            <g key={`patch-text-${conflict.id}`}>
                               <rect
-                                x={dst.x + 10}
-                                y={dst.y}
-                                width={Math.max(0, dst.width - 20)}
-                                height={dst.height}
+                                x={bandX}
+                                y={bandTop}
+                                width={bandW}
+                                height={bandHeight}
                                 fill={ARCHIVAL_PAPER}
                               />
-                              {staffLineYs.map((ly, idx) => (
-                                <line
-                                  key={idx}
-                                  x1={dst.x}
-                                  y1={ly}
-                                  x2={dst.x + dst.width}
-                                  y2={ly}
-                                  stroke="#000000"
-                                  strokeWidth={9.09}
-                                />
-                              ))}
                               <svg
-                                x={dst.x + 12}
-                                y={dst.y}
-                                width={Math.max(0, dst.width - 24)}
-                                height={dst.height}
-                                viewBox={`${src.x + 8} ${src.y} ${Math.max(1, src.width - 16)} ${src.height}`}
-                                preserveAspectRatio="xMidYMid meet"
+                                x={bandX}
+                                y={bandTop}
+                                width={bandW}
+                                height={bandHeight}
+                                viewBox={`${bandX} ${bandTop} ${bandW} ${bandHeight}`}
                                 dangerouslySetInnerHTML={{ __html: srcInner }}
                               />
                             </g>
                           );
-                        });
-                      })}
+                        })}
+
+                      {/* 2. Optimistic 0ms Patched Measures with BarLines stripped (skipped once exactLayout is ready) */}
+                      {!usingExactLayout &&
+                        measureConflicts.map((conflict) => {
+                          const activeVer = effectiveVersionFor(conflict);
+                          if (activeVer === 'base') return null;
+
+                          return getConflictMeasureRange(conflict).map((mIdx) => {
+                            const dst = getSingleMeasureRect('base', mIdx, conflict.staffId!);
+                            const src = getSingleMeasureRect(activeVer, mIdx, conflict.staffId!);
+                            if (!dst || !src || dst.page !== page.page) return null;
+
+                            const srcInner =
+                              activeVer === 'ours'
+                                ? pageInners.oursMeasures[src.page] ?? ''
+                                : pageInners.theirsMeasures[src.page] ?? '';
+                            const lineGap = (dst.staffBottom - dst.staffTop) / 4;
+                            const staffLineYs = [0, 1, 2, 3, 4].map(
+                              (i) => dst.staffTop + i * lineGap
+                            );
+
+                            return (
+                              <g key={`patch-m-${conflict.id}-${mIdx}`}>
+                                <rect
+                                  x={dst.x + 12}
+                                  y={dst.y}
+                                  width={Math.max(0, dst.width - 24)}
+                                  height={dst.height}
+                                  fill={ARCHIVAL_PAPER}
+                                />
+                                {staffLineYs.map((ly, idx) => (
+                                  <line
+                                    key={idx}
+                                    x1={dst.x}
+                                    y1={ly}
+                                    x2={dst.x + dst.width}
+                                    y2={ly}
+                                    stroke="#000000"
+                                    strokeWidth={9.09}
+                                  />
+                                ))}
+                                <svg
+                                  x={dst.x + 14}
+                                  y={dst.y}
+                                  width={Math.max(0, dst.width - 28)}
+                                  height={dst.height}
+                                  viewBox={`${src.x + 14} ${src.y} ${Math.max(1, src.width - 28)} ${src.height}`}
+                                  preserveAspectRatio="xMidYMid meet"
+                                  dangerouslySetInnerHTML={{ __html: srcInner }}
+                                />
+                              </g>
+                            );
+                          });
+                        })}
 
                       {/* 3. Clickable Header Text Highlight Boxes */}
                       {textConflicts.map((conflict) => {
                         const activeVer = effectiveVersionFor(conflict);
-                        const box =
-                          headerMaps[activeVer].get(conflict.textStyle!) ??
-                          headerMaps.base.get(conflict.textStyle!);
+                        const box = usingExactLayout
+                          ? activeHeaderMap.get(conflict.textStyle!)
+                          : headerMaps[activeVer].get(conflict.textStyle!) ??
+                            headerMaps.base.get(conflict.textStyle!);
                         if (!box || box.page !== page.page) return null;
 
                         const choice = resolutions[conflict.id];
@@ -486,7 +527,7 @@ export function InteractiveScoreCanvas({
                         const rw = box.width + padX * 2;
                         const rh = box.height + padY * 2;
                         const pillWidth = Math.max(badgeText.length * 80 + 115, 1120);
-                        const pillHeight = 194;
+                        const pillHeight = 186;
                         const pillX = rx + 20;
                         const pillY = Math.max(vb.y + 18, ry - pillHeight - 20);
 
@@ -517,9 +558,9 @@ export function InteractiveScoreCanvas({
                             />
                             <text
                               x={pillX + 54}
-                              y={pillY + 132}
+                              y={pillY + 128}
                               fill="#fafaf9"
-                              fontSize={102}
+                              fontSize={100}
                               fontWeight={700}
                               letterSpacing="2.5"
                               fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
@@ -549,7 +590,7 @@ export function InteractiveScoreCanvas({
                         );
 
                         const rectsOnPage = indices
-                          .map((mIdx) => getSingleMeasureRect('base', mIdx, conflict.staffId!))
+                          .map((mIdx) => getDisplayMeasureRect(mIdx, conflict.staffId!))
                           .filter((r): r is NonNullable<typeof r> =>
                             Boolean(r && r.page === page.page)
                           );
@@ -566,8 +607,7 @@ export function InteractiveScoreCanvas({
                           }
                         }
 
-                        const firstGlobalRect = getSingleMeasureRect(
-                          'base',
+                        const firstGlobalRect = getDisplayMeasureRect(
                           indices[0],
                           conflict.staffId!
                         );
@@ -587,9 +627,9 @@ export function InteractiveScoreCanvas({
                             rowIdx === 0;
 
                           const pillWidth = Math.max(badgeText.length * 74 + 105, 1020);
-                          const pillHeight = 184;
+                          const pillHeight = 180;
                           const pillX = rx + 24;
-                          const pillY = Math.max(vb.y + 16, ry - Math.round(pillHeight * 0.52));
+                          const pillY = Math.max(vb.y + 24, ry - pillHeight - 14);
 
                           return (
                             <g
@@ -620,9 +660,9 @@ export function InteractiveScoreCanvas({
                                   />
                                   <text
                                     x={pillX + 54}
-                                    y={pillY + 132}
+                                    y={pillY + 124}
                                     fill="#fafaf9"
-                                    fontSize={102}
+                                    fontSize={98}
                                     fontWeight={700}
                                     letterSpacing="2.5"
                                     fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
