@@ -294,41 +294,55 @@ export default function App() {
     const meta = optionMeta(opt, conflict);
     const isChosen = currentChoice === opt;
     return (
-      <div
+      <button
         key={opt}
-        className={`flex flex-col rounded-xl border p-3 transition ${
+        type="button"
+        onClick={() => choose(conflict.id, opt)}
+        className={`group flex w-full cursor-pointer flex-col rounded-xl border p-3 text-left transition active:scale-[0.995] ${
           isChosen ? meta.activeCard : meta.idleCard
         }`}
       >
-        <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="mb-2 flex w-full items-center justify-between gap-2">
           <span className={`text-xs font-semibold ${meta.accentText}`}>{meta.label}</span>
-          <button
-            onClick={() => choose(conflict.id, opt)}
-            className={`shrink-0 rounded-lg px-3 py-1 text-xs font-semibold transition ${
-              isChosen ? meta.btnActive : meta.btnIdle
+          <span
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+              isChosen
+                ? meta.btnActive
+                : isDark
+                  ? 'bg-stone-800/80 text-stone-400 group-hover:bg-stone-700 group-hover:text-stone-100'
+                  : 'bg-stone-100 text-stone-500 group-hover:bg-stone-200 group-hover:text-stone-900'
             }`}
           >
-            {isChosen ? meta.selectedLabel : meta.actionLabel}
-          </button>
+            {isChosen ? (
+              <>
+                <Check className="h-3 w-3" />
+                {opt === 'base' ? 'Kept' : 'Selected'}
+              </>
+            ) : (
+              'Click to choose'
+            )}
+          </span>
         </div>
 
-        {conflict.kind === 'measure' ? (
-          <MeasureCropSvg
-            layout={inspectorBundle ? inspectorBundle[opt] : null}
-            staffIndex={staffIndexById.get(conflict.staffId ?? '') ?? 0}
-            startMeasureIndex={conflict.measureIndex ?? 0}
-            endMeasureIndex={conflict.endMeasureIndex}
-            paperColor={ARCHIVAL_PAPER}
-          />
-        ) : (
-          <div
-            className="rounded-lg border border-stone-300/70 p-3 font-serif text-base font-semibold text-stone-900"
-            style={{ backgroundColor: ARCHIVAL_PAPER }}
-          >
-            {meta.summary}
-          </div>
-        )}
-      </div>
+        <div className="w-full">
+          {conflict.kind === 'measure' ? (
+            <MeasureCropSvg
+              layout={inspectorBundle ? inspectorBundle[opt] : null}
+              staffIndex={staffIndexById.get(conflict.staffId ?? '') ?? 0}
+              startMeasureIndex={conflict.measureIndex ?? 0}
+              endMeasureIndex={conflict.endMeasureIndex}
+              paperColor={ARCHIVAL_PAPER}
+            />
+          ) : (
+            <div
+              className="rounded-lg border border-stone-300/70 p-3 font-serif text-base font-semibold text-stone-900"
+              style={{ backgroundColor: ARCHIVAL_PAPER }}
+            >
+              {meta.summary}
+            </div>
+          )}
+        </div>
+      </button>
     );
   }
 
