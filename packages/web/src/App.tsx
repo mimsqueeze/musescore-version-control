@@ -241,13 +241,10 @@ export default function App() {
     [state]
   );
 
-  // Keyboard shortcuts:
-  // - Shift + Left/Right: cycle between options (Alice / Bob / Base) for current change
-  // - Left/Right: step to Previous/Next change
-  // - 1/2/3: directly pick option card 1, 2, or 3
+  // Keyboard shortcuts: Left/Right arrows step Prev/Next; 1/2/3 pick an option card
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -258,27 +255,10 @@ export default function App() {
         return;
       }
 
-      if (e.shiftKey && selectedConflict && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-        e.preventDefault();
-        const opts = getAvailableOptions(selectedConflict);
-        const cur = state?.resolutions[selectedConflict.id];
-        const idx = cur ? opts.indexOf(cur) : -1;
-        const nextIdx =
-          e.key === 'ArrowRight'
-            ? idx === -1
-              ? 0
-              : (idx + 1) % opts.length
-            : idx === -1
-              ? opts.length - 1
-              : (idx - 1 + opts.length) % opts.length;
-        void choose(selectedConflict.id, opts[nextIdx]);
-        return;
-      }
-
-      if (!e.shiftKey && e.key === 'ArrowLeft' && prevConflict) {
+      if (e.key === 'ArrowLeft' && prevConflict) {
         e.preventDefault();
         setSelectedId(prevConflict.id);
-      } else if (!e.shiftKey && e.key === 'ArrowRight' && nextConflict) {
+      } else if (e.key === 'ArrowRight' && nextConflict) {
         e.preventDefault();
         setSelectedId(nextConflict.id);
       } else if (selectedConflict && (e.key === '1' || e.key === '2' || e.key === '3')) {
@@ -293,7 +273,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [prevConflict, nextConflict, selectedConflict, state?.resolutions, choose]);
+  }, [prevConflict, nextConflict, selectedConflict, choose]);
 
   async function resetSession() {
     if (!state) return;
@@ -786,15 +766,13 @@ export default function App() {
                 </button>
               </div>
               <div
-                className={`flex flex-wrap items-center justify-center gap-2.5 text-[10px] ${
+                className={`flex items-center justify-center gap-3 text-[10px] ${
                   isDark ? 'text-stone-500' : 'text-stone-500'
                 }`}
               >
                 <span>
                   <kbd className="rounded border border-current/25 px-1 font-mono">1</kbd>–
-                  <kbd className="rounded border border-current/25 px-1 font-mono">3</kbd> /{' '}
-                  <kbd className="rounded border border-current/25 px-1 font-mono">Shift+←→</kbd>{' '}
-                  choose
+                  <kbd className="rounded border border-current/25 px-1 font-mono">3</kbd> choose
                 </span>
                 <span>
                   <kbd className="rounded border border-current/25 px-1 font-mono">←</kbd>{' '}
@@ -995,16 +973,13 @@ export default function App() {
                   <span className="hidden items-center gap-2.5 sm:inline-flex">
                     <span className="opacity-35">·</span>
                     <span>
+                      Press{' '}
                       <kbd className="rounded border border-current/25 px-1 font-mono text-[10px]">
                         1
                       </kbd>
                       –
                       <kbd className="rounded border border-current/25 px-1 font-mono text-[10px]">
                         3
-                      </kbd>{' '}
-                      or{' '}
-                      <kbd className="rounded border border-current/25 px-1 font-mono text-[10px]">
-                        Shift+←→
                       </kbd>{' '}
                       to choose
                     </span>
