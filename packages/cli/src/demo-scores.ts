@@ -66,6 +66,18 @@ function buildDuetScore(opts: {
     <Style>
       <enableVerticalSpread>1</enableVerticalSpread>
       <spatium>1.75</spatium>
+      <musicalSymbolFont>Leland</musicalSymbolFont>
+      <musicalTextFont>Leland Text</musicalTextFont>
+      <defaultFontFace>Beaufort for LOL Medium</defaultFontFace>
+      <titleFontFace>Beaufort for LOL Heavy</titleFontFace>
+      <titleFontSize>22</titleFontSize>
+      <subTitleFontFace>Beaufort for LOL Medium</subTitleFontFace>
+      <composerFontFace>Beaufort for LOL Medium</composerFontFace>
+      <lyricistFontFace>Beaufort for LOL Medium</lyricistFontFace>
+      <longInstrumentFontFace>Beaufort for LOL Medium</longInstrumentFontFace>
+      <shortInstrumentFontFace>Beaufort for LOL Medium</shortInstrumentFontFace>
+      <measureNumberFontFace>Beaufort for LOL Medium</measureNumberFontFace>
+      <dynamicsFontFace>Beaufort for LOL Medium</dynamicsFontFace>
     </Style>
     <metaTag name="composer">${opts.composer}</metaTag>
     <metaTag name="workTitle">${opts.title}</metaTag>

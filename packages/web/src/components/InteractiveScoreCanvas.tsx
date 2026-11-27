@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Loader2, Music2 } from 'lucide-react';
-import { extractSvgInnerMarkup } from './MeasureCropSvg.tsx';
+import { extractSvgInnerMarkup, tintMuseScoreSvg } from './MeasureCropSvg.tsx';
 import type {
   ConflictChoice,
   HeaderTextBox,
@@ -18,6 +18,7 @@ interface InteractiveScoreCanvasProps {
   resolutions: Record<string, ConflictChoice>;
   selectedConflictId: string | null;
   previewChoice: ConflictChoice | null;
+  paperColor: string;
   museScoreAvailable: boolean;
   onSelectConflict: (conflictId: string) => void;
 }
@@ -29,42 +30,42 @@ function getBoxVisuals(
   previewChoice: ConflictChoice | null,
   targetLabel: string
 ) {
-  let fill = 'rgba(245, 158, 11, 0.16)';
-  let stroke = '#d97706';
-  let badgeBg = '#b45309';
+  let fill = 'rgba(217, 119, 6, 0.13)';
+  let stroke = '#b45309';
+  let badgeBg = '#92400e';
   let badgeText = `3-WAY · ${targetLabel}`;
 
   if (!choice) {
     if (conflict.changeType === 'ours-only') {
-      fill = 'rgba(99, 102, 241, 0.15)';
-      stroke = '#6366f1';
-      badgeBg = '#4f46e5';
-      badgeText = `REVIEW OURS · ${targetLabel}`;
+      fill = 'rgba(79, 70, 229, 0.10)';
+      stroke = '#4338ca';
+      badgeBg = '#3730a3';
+      badgeText = `OURS · ${targetLabel}`;
     } else if (conflict.changeType === 'theirs-only') {
-      fill = 'rgba(20, 184, 166, 0.15)';
-      stroke = '#0d9488';
-      badgeBg = '#0f766e';
-      badgeText = `REVIEW THEIRS · ${targetLabel}`;
+      fill = 'rgba(13, 148, 136, 0.11)';
+      stroke = '#0f766e';
+      badgeBg = '#115e59';
+      badgeText = `THEIRS · ${targetLabel}`;
     } else if (conflict.changeType === 'both-identical') {
-      fill = 'rgba(168, 85, 247, 0.14)';
-      stroke = '#9333ea';
-      badgeBg = '#7e22ce';
+      fill = 'rgba(147, 51, 234, 0.10)';
+      stroke = '#7e22ce';
+      badgeBg = '#6b21a8';
       badgeText = `REVIEW · ${targetLabel}`;
     }
   } else if (choice === 'ours') {
-    fill = 'rgba(99, 102, 241, 0.10)';
-    stroke = '#4f46e5';
-    badgeBg = '#4338ca';
+    fill = 'rgba(79, 70, 229, 0.06)';
+    stroke = '#4338ca';
+    badgeBg = '#3730a3';
     badgeText = `✓ OURS · ${targetLabel}`;
   } else if (choice === 'theirs') {
-    fill = 'rgba(16, 185, 129, 0.12)';
-    stroke = '#059669';
-    badgeBg = '#047857';
+    fill = 'rgba(13, 148, 136, 0.07)';
+    stroke = '#0f766e';
+    badgeBg = '#115e59';
     badgeText = `✓ THEIRS · ${targetLabel}`;
   } else if (choice === 'base') {
-    fill = 'rgba(100, 116, 139, 0.12)';
-    stroke = '#475569';
-    badgeBg = '#334155';
+    fill = 'rgba(120, 113, 108, 0.07)';
+    stroke = '#57534e';
+    badgeBg = '#44403c';
     badgeText = `✓ BASE · ${targetLabel}`;
   }
 
@@ -76,8 +77,8 @@ function getBoxVisuals(
 }
 
 /**
- * Renders the full engraved Base score and composites accepted/previewed measure & title
- * patches directly from the pre-rendered Ours/Theirs SVGs in 0ms client-side.
+ * Renders the full engraved Base score on warm archival paper (#f8f4e8) and composites
+ * accepted/previewed measure & title patches directly from pre-rendered Ours/Theirs SVGs in 0ms.
  */
 export function InteractiveScoreCanvas({
   bundle,
@@ -87,10 +88,10 @@ export function InteractiveScoreCanvas({
   resolutions,
   selectedConflictId,
   previewChoice,
+  paperColor,
   museScoreAvailable,
   onSelectConflict,
 }: InteractiveScoreCanvasProps) {
-  // Pre-extract inner SVG markup per page once so every preview/accept click is pure React diff (0ms!)
   const pageInners = useMemo(() => {
     if (!bundle) return null;
     return {
@@ -100,9 +101,14 @@ export function InteractiveScoreCanvas({
     };
   }, [bundle]);
 
+  const tintedBasePages = useMemo(() => {
+    if (!bundle) return [];
+    return bundle.base.pages.map((p) => tintMuseScoreSvg(p.svg, paperColor));
+  }, [bundle, paperColor]);
+
   if (!museScoreAvailable) {
     return (
-      <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-slate-700 bg-slate-900/60 p-10 text-sm text-slate-400">
+      <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-stone-300 bg-[#f8f4e8] p-10 text-sm text-stone-600">
         <Music2 className="h-5 w-5" />
         <span>Install MuseScore Studio 4 to enable full-score interactive overlays.</span>
       </div>
@@ -111,7 +117,7 @@ export function InteractiveScoreCanvas({
 
   if (bundleError) {
     return (
-      <div className="rounded-xl border border-rose-500/30 bg-rose-950/30 p-6 text-sm text-rose-200">
+      <div className="rounded-xl border border-rose-300 bg-rose-50 p-6 text-sm text-rose-800">
         {bundleError}
       </div>
     );
@@ -119,13 +125,16 @@ export function InteractiveScoreCanvas({
 
   if (!bundle || !pageInners) {
     return (
-      <div className="flex min-h-[380px] flex-col items-center justify-center gap-3 rounded-xl border border-slate-800 bg-[#fdfcf7] p-8 text-slate-600">
-        <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
-        <span className="text-sm font-medium">
-          Pre-rendering Base, Ours & Theirs once with MuseScore Studio 4...
+      <div
+        className="flex min-h-[420px] flex-col items-center justify-center gap-3 rounded-xl border border-stone-300/80 p-8 text-stone-600 shadow-sm"
+        style={{ backgroundColor: paperColor }}
+      >
+        <Loader2 className="h-6 w-6 animate-spin text-stone-700" />
+        <span className="font-serif text-base font-medium text-stone-800">
+          Engraving Base, Ours &amp; Theirs with MuseScore Studio 4...
         </span>
-        <span className="text-xs text-slate-400">
-          Once loaded, all previews, accepts, and resets happen instantaneously (0ms).
+        <span className="text-xs text-stone-500">
+          One-time warmup — after this, every preview, accept, and reset renders in 0ms.
         </span>
       </div>
     );
@@ -179,17 +188,18 @@ export function InteractiveScoreCanvas({
 
   return (
     <div className="relative space-y-6">
-      {bundle.base.pages.map((page) => {
+      {bundle.base.pages.map((page, pageIdx) => {
         const vb = page.viewBox;
         return (
           <div
             key={page.page}
-            className="relative overflow-hidden rounded-xl border border-stone-300 bg-[#fdfcf7] shadow-2xl"
+            className="relative overflow-hidden rounded-xl border border-stone-300/90 shadow-[0_12px_36px_-12px_rgba(41,37,36,0.18),0_2px_6px_rgba(41,37,36,0.06)]"
+            style={{ backgroundColor: paperColor }}
           >
-            {/* Base MuseScore Engraved SVG */}
+            {/* Tinted Base MuseScore Engraved SVG */}
             <div
               className="score-svg-full select-none"
-              dangerouslySetInnerHTML={{ __html: page.svg }}
+              dangerouslySetInnerHTML={{ __html: tintedBasePages[pageIdx] ?? page.svg }}
             />
 
             {/* 0ms Instant Composited Patches + Clickable Highlight Overlays */}
@@ -198,7 +208,7 @@ export function InteractiveScoreCanvas({
               className="pointer-events-none absolute inset-0 h-full w-full"
               preserveAspectRatio="xMidYMid meet"
             >
-              {/* 1. Composite patched header texts (Title / Composer / etc.) from Ours or Theirs */}
+              {/* 1. Composite patched header texts (Title / Composer / etc.) on matching paperColor */}
               {textConflicts.map((conflict) => {
                 const activeVer = effectiveVersionFor(conflict);
                 if (activeVer === 'base') return null;
@@ -222,7 +232,7 @@ export function InteractiveScoreCanvas({
                       y={bandTop}
                       width={bandW}
                       height={bandHeight}
-                      fill="#ffffff"
+                      fill={paperColor}
                     />
                     <svg
                       x={bandX}
@@ -236,7 +246,7 @@ export function InteractiveScoreCanvas({
                 );
               })}
 
-              {/* 2. Composite patched measures from Ours or Theirs right inside Base measure slots */}
+              {/* 2. Composite patched measures on matching paperColor */}
               {measureConflicts.map((conflict) => {
                 const activeVer = effectiveVersionFor(conflict);
                 if (activeVer === 'base') return null;
@@ -251,15 +261,13 @@ export function InteractiveScoreCanvas({
 
                 return (
                   <g key={`patch-m-${conflict.id}`}>
-                    {/* Cleanly mask out Base notes in this staff+measure */}
                     <rect
                       x={dst.rawX + 10}
                       y={dst.y}
                       width={Math.max(0, dst.rawWidth - 20)}
                       height={dst.height}
-                      fill="#ffffff"
+                      fill={paperColor}
                     />
-                    {/* Preserve seamless horizontal 5-line staff across measure slot */}
                     {staffLineYs.map((ly, idx) => (
                       <line
                         key={idx}
@@ -271,7 +279,6 @@ export function InteractiveScoreCanvas({
                         strokeWidth={9.09}
                       />
                     ))}
-                    {/* Drop exact MuseScore-engraved measure notes from Ours/Theirs */}
                     <svg
                       x={dst.rawX + 12}
                       y={dst.y}
@@ -310,10 +317,10 @@ export function InteractiveScoreCanvas({
                 const ry = box.y - padY;
                 const rw = box.width + padX * 2;
                 const rh = box.height + padY * 2;
-                const pillWidth = Math.max(rw * 0.52, 1450);
-                const pillHeight = 230;
-                const pillX = rx + 25;
-                const pillY = Math.max(vb.y + 20, ry - pillHeight - 25);
+                const pillWidth = Math.max(badgeText.length * 82 + 120, 1180);
+                const pillHeight = 205;
+                const pillX = rx + 20;
+                const pillY = Math.max(vb.y + 20, ry - pillHeight - 24);
 
                 return (
                   <g
@@ -327,26 +334,27 @@ export function InteractiveScoreCanvas({
                       y={ry}
                       width={rw}
                       height={rh}
-                      rx={75}
+                      rx={70}
                       fill={fill}
                       stroke={stroke}
-                      strokeWidth={isSelected ? 48 : 28}
+                      strokeWidth={isSelected ? 40 : 22}
                     />
                     <rect
                       x={pillX}
                       y={pillY}
                       width={pillWidth}
                       height={pillHeight}
-                      rx={60}
+                      rx={56}
                       fill={badgeBg}
                     />
                     <text
-                      x={pillX + 65}
-                      y={pillY + 155}
-                      fill="#ffffff"
-                      fontSize={120}
+                      x={pillX + 60}
+                      y={pillY + 138}
+                      fill="#fafaf9"
+                      fontSize={108}
                       fontWeight={700}
-                      fontFamily="system-ui, -apple-system, sans-serif"
+                      letterSpacing="3"
+                      fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
                     >
                       {badgeText}
                     </text>
@@ -369,10 +377,10 @@ export function InteractiveScoreCanvas({
                   `m.${conflict.measureNumber}`
                 );
 
-                const pillWidth = Math.max(rect.width * 0.78, 1380);
-                const pillHeight = 225;
-                const pillX = rect.x + 25;
-                const pillY = Math.max(vb.y + 20, rect.y - pillHeight - 25);
+                const pillWidth = Math.max(badgeText.length * 78 + 115, 1080);
+                const pillHeight = 200;
+                const pillX = rect.x + 20;
+                const pillY = Math.max(vb.y + 20, rect.y - pillHeight - 22);
 
                 return (
                   <g
@@ -386,26 +394,27 @@ export function InteractiveScoreCanvas({
                       y={rect.y}
                       width={rect.width}
                       height={rect.height}
-                      rx={75}
+                      rx={70}
                       fill={fill}
                       stroke={stroke}
-                      strokeWidth={isSelected ? 48 : 28}
+                      strokeWidth={isSelected ? 40 : 22}
                     />
                     <rect
                       x={pillX}
                       y={pillY}
                       width={pillWidth}
                       height={pillHeight}
-                      rx={60}
+                      rx={56}
                       fill={badgeBg}
                     />
                     <text
-                      x={pillX + 60}
-                      y={pillY + 150}
-                      fill="#ffffff"
-                      fontSize={118}
+                      x={pillX + 58}
+                      y={pillY + 135}
+                      fill="#fafaf9"
+                      fontSize={105}
                       fontWeight={700}
-                      fontFamily="system-ui, -apple-system, sans-serif"
+                      letterSpacing="3"
+                      fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
                     >
                       {badgeText}
                     </text>

@@ -24,12 +24,19 @@ import type {
   MergeSessionState,
 } from './types.ts';
 
+const PAPER_PRESETS = [
+  { id: 'parchment', label: 'Warm Paper', color: '#f8f4e8' },
+  { id: 'cream', label: 'Antique Cream', color: '#f3ebd8' },
+  { id: 'white', label: 'Pure White', color: '#ffffff' },
+] as const;
+
 export default function App() {
   const [state, setState] = useState<MergeSessionState | null>(null);
   const [bundle, setBundle] = useState<LayoutsBundle | null>(null);
   const [bundleError, setBundleError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'canvas' | 'side-by-side'>('canvas');
+  const [paperColor, setPaperColor] = useState<string>('#f8f4e8');
   const [previewChoice, setPreviewChoice] = useState<ConflictChoice | null>(null);
   const [showXml, setShowXml] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -91,7 +98,6 @@ export default function App() {
 
   async function choose(conflictId: string, choice: ConflictChoice) {
     if (!state) return;
-    // Update UI instantaneously (0ms SVG composite!), then persist to server in background
     setPreviewChoice(null);
     setError(null);
     const nextResolutions = { ...state.resolutions, [conflictId]: choice };
@@ -119,7 +125,6 @@ export default function App() {
     setResetting(true);
     setPreviewChoice(null);
     setError(null);
-    // Instant 0ms visual reset back to Base
     setState({
       ...state,
       resolutions: {},
@@ -154,10 +159,10 @@ export default function App() {
 
   if (error && !state) {
     return (
-      <div className="flex min-h-screen items-center justify-center p-8">
-        <div className="max-w-md rounded-xl border border-rose-500/30 bg-rose-950/30 p-6 text-rose-200">
-          <h1 className="text-lg font-semibold">Cannot reach MuseScore VCS server</h1>
-          <p className="mt-2 text-sm text-rose-300/80">{error}</p>
+      <div className="flex min-h-screen items-center justify-center bg-[#efeae0] p-8">
+        <div className="max-w-md rounded-xl border border-rose-300 bg-white p-6 text-rose-900 shadow-sm">
+          <h1 className="font-serif text-lg font-semibold">Cannot reach MuseScore VCS server</h1>
+          <p className="mt-2 text-sm text-rose-700">{error}</p>
         </div>
       </div>
     );
@@ -165,8 +170,8 @@ export default function App() {
 
   if (!state) {
     return (
-      <div className="flex min-h-screen items-center justify-center text-slate-400">
-        Loading merge session...
+      <div className="flex min-h-screen items-center justify-center bg-[#efeae0] text-sm text-stone-500">
+        Loading score review session...
       </div>
     );
   }
@@ -198,12 +203,12 @@ export default function App() {
         selectedLabel: 'Accepted ✓',
         summary: c.oursSummary,
         xml: c.oursXml,
-        accentBorder: 'border-indigo-400 bg-indigo-950/30',
-        idleBorder: 'border-indigo-500/30 bg-slate-950/60',
-        eyebrowColor: 'text-indigo-400',
-        btnActive: 'bg-indigo-500 text-white',
-        btnIdle: 'bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500 hover:text-white',
-        textValueColor: 'text-indigo-200',
+        activeCard: 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/25',
+        idleCard: 'border-stone-200 bg-white hover:border-indigo-300',
+        eyebrowColor: 'text-indigo-700',
+        btnActive: 'bg-indigo-700 text-white shadow-xs',
+        btnIdle: 'bg-indigo-50 text-indigo-800 hover:bg-indigo-700 hover:text-white',
+        textValueColor: 'text-indigo-950',
       };
     }
     if (opt === 'theirs') {
@@ -213,12 +218,12 @@ export default function App() {
         selectedLabel: 'Accepted ✓',
         summary: c.theirsSummary,
         xml: c.theirsXml,
-        accentBorder: 'border-emerald-400 bg-emerald-950/30',
-        idleBorder: 'border-emerald-500/30 bg-slate-950/60',
-        eyebrowColor: 'text-emerald-400',
-        btnActive: 'bg-emerald-500 text-slate-950',
-        btnIdle: 'bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500 hover:text-slate-950',
-        textValueColor: 'text-emerald-200',
+        activeCard: 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-600/25',
+        idleCard: 'border-stone-200 bg-white hover:border-teal-300',
+        eyebrowColor: 'text-teal-700',
+        btnActive: 'bg-teal-700 text-white shadow-xs',
+        btnIdle: 'bg-teal-50 text-teal-800 hover:bg-teal-700 hover:text-white',
+        textValueColor: 'text-teal-950',
       };
     }
     return {
@@ -227,80 +232,80 @@ export default function App() {
       selectedLabel: 'Kept Base ✓',
       summary: c.baseSummary,
       xml: c.baseXml,
-      accentBorder: 'border-slate-300 bg-slate-800/40',
-      idleBorder: 'border-slate-800 bg-slate-950/50',
-      eyebrowColor: 'text-slate-400',
-      btnActive: 'bg-slate-200 text-slate-950',
-      btnIdle: 'bg-slate-800 text-slate-300 hover:bg-slate-700',
-      textValueColor: 'text-slate-200',
+      activeCard: 'border-stone-500 bg-stone-100/90 ring-1 ring-stone-500/20',
+      idleCard: 'border-stone-200 bg-white hover:border-stone-300',
+      eyebrowColor: 'text-stone-500',
+      btnActive: 'bg-stone-800 text-white shadow-xs',
+      btnIdle: 'bg-stone-100 text-stone-700 hover:bg-stone-800 hover:text-white',
+      textValueColor: 'text-stone-800',
     };
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
+    <div className="flex min-h-screen flex-col bg-[#efeae0] text-stone-900">
       {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 bg-slate-900/90 px-6 py-3.5 backdrop-blur">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-400 ring-1 ring-indigo-500/40">
-            <GitMerge className="h-5 w-5" />
+      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-stone-300/75 bg-[#fcfbf7]/95 px-6 py-3 backdrop-blur">
+        <div className="flex items-center gap-3.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-stone-300/80 bg-[#f8f4e8] text-stone-800 shadow-2xs">
+            <GitMerge className="h-4.5 w-4.5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold tracking-tight text-white">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="font-serif text-lg font-semibold tracking-tight text-stone-900">
                 {state.scoreName}
               </h1>
-              <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-300">
+              <span className="rounded-full border border-stone-200 bg-stone-100 px-2.5 py-0.5 text-[11px] font-medium text-stone-600">
                 {state.staves.length} staves · {state.measureCount} measures
               </span>
               {bundle ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/30">
-                  <Zap className="h-3 w-3" />
-                  Instant SVG Compositing Ready
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-800">
+                  <Zap className="h-3 w-3 text-emerald-600" />
+                  Instant Preview
                 </span>
               ) : (
                 state.museScoreAvailable && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300 ring-1 ring-indigo-500/30">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-medium text-amber-800">
                     <Sparkles className="h-3 w-3" />
                     Warming MuseScore 4...
                   </span>
                 )
               )}
             </div>
-            <div className="mt-0.5 flex items-center gap-2 text-xs text-slate-400">
-              <span className="text-slate-500">Manual Review:</span>
-              <span className="inline-flex items-center gap-1 text-indigo-300">
+            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-stone-500">
+              <span className="inline-flex items-center gap-1 font-medium text-indigo-700">
                 <GitBranch className="h-3 w-3" />
                 {state.oursLabel}
               </span>
-              <span>+</span>
-              <span className="inline-flex items-center gap-1 text-emerald-300">
+              <span className="text-stone-400">+</span>
+              <span className="inline-flex items-center gap-1 font-medium text-teal-700">
                 <GitBranch className="h-3 w-3" />
                 {state.theirsLabel}
               </span>
-              <span>→ Base</span>
+              <span className="text-stone-400">→ Base</span>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+        <div className="flex items-center gap-2.5">
+          {/* Segmented View Toggle */}
+          <div className="flex rounded-lg border border-stone-200 bg-stone-100/80 p-0.5 text-xs">
             <button
               onClick={() => setViewMode('canvas')}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
                 viewMode === 'canvas'
-                  ? 'bg-slate-800 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-white text-stone-900 shadow-2xs'
+                  : 'text-stone-500 hover:text-stone-800'
               }`}
             >
               <MapPin className="h-3.5 w-3.5" />
-              Full Score Overlay
+              Full Score
             </button>
             <button
               onClick={() => setViewMode('side-by-side')}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition ${
                 viewMode === 'side-by-side'
-                  ? 'bg-slate-800 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-white text-stone-900 shadow-2xs'
+                  : 'text-stone-500 hover:text-stone-800'
               }`}
             >
               <Columns2 className="h-3.5 w-3.5" />
@@ -312,7 +317,7 @@ export default function App() {
             disabled={resetting}
             onClick={resetSession}
             title="Clear all review choices and reset score back to Base"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-300 transition hover:border-slate-500 hover:bg-slate-800 hover:text-white disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-50 hover:text-stone-950 disabled:opacity-50"
           >
             <RotateCcw className={`h-3.5 w-3.5 ${resetting ? 'animate-spin' : ''}`} />
             Reset
@@ -321,25 +326,25 @@ export default function App() {
           <button
             disabled={!allResolved || saving}
             onClick={finalizeMerge}
-            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold transition ${
               allResolved
-                ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400 shadow-lg shadow-emerald-500/20'
-                : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                ? 'bg-stone-900 text-[#fcfbf7] shadow-sm hover:bg-stone-800'
+                : 'cursor-not-allowed border border-stone-200 bg-stone-100 text-stone-400'
             }`}
           >
-            <FileMusic className="h-4 w-4" />
-            {saving ? 'Exporting...' : 'Finalize & Export .mscz'}
+            <FileMusic className="h-3.5 w-3.5" />
+            {saving ? 'Exporting...' : 'Export .mscz'}
           </button>
         </div>
       </header>
 
       {state.savedOutputPath && (
-        <div className="flex items-center justify-between border-b border-emerald-500/30 bg-emerald-950/50 px-6 py-2.5 text-xs text-emerald-200">
+        <div className="flex items-center justify-between border-b border-emerald-200 bg-emerald-50 px-6 py-2.5 text-xs text-emerald-900">
           <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
             <span>
               Merged score exported! Open in MuseScore Studio:{' '}
-              <code className="rounded bg-emerald-900/60 px-1.5 py-0.5 font-mono text-emerald-100">
+              <code className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-emerald-950">
                 {state.savedOutputPath}
               </code>
             </span>
@@ -348,7 +353,7 @@ export default function App() {
       )}
 
       {error && (
-        <div className="border-b border-rose-500/30 bg-rose-950/50 px-6 py-2 text-xs text-rose-200">
+        <div className="border-b border-rose-200 bg-rose-50 px-6 py-2 text-xs text-rose-800">
           {error}
         </div>
       )}
@@ -356,17 +361,17 @@ export default function App() {
       {/* Main Split Layout */}
       <div className="flex flex-1 overflow-hidden">
         {/* Left Sidebar */}
-        <aside className="flex w-72 shrink-0 flex-col border-r border-slate-800 bg-slate-900/40">
-          <div className="border-b border-slate-800 p-4">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-300">
-              <span>Manual Review Progress</span>
-              <span>
-                {resolvedCount} / {state.conflicts.length} reviewed
+        <aside className="flex w-72 shrink-0 flex-col border-r border-stone-300/75 bg-[#faf8f3]">
+          <div className="border-b border-stone-200/90 p-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-stone-700">
+              <span>Review Checklist</span>
+              <span className="font-mono text-[11px] font-medium text-stone-500">
+                {resolvedCount}/{state.conflicts.length}
               </span>
             </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-stone-200">
               <div
-                className="h-full bg-emerald-400 transition-all duration-300"
+                className="h-full bg-emerald-600 transition-all duration-300"
                 style={{
                   width: `${
                     state.conflicts.length === 0
@@ -376,8 +381,8 @@ export default function App() {
                 }}
               />
             </div>
-            <p className="mt-2 text-[11px] text-slate-400">
-              Every change requires manual approval against Base—nothing is auto-merged.
+            <p className="mt-2 text-[11px] leading-relaxed text-stone-500">
+              Review each edit against Base before exporting.
             </p>
           </div>
 
@@ -388,12 +393,12 @@ export default function App() {
 
               const typeBadge =
                 conflict.changeType === 'conflict'
-                  ? { text: '3-Way', cls: 'bg-amber-500/20 text-amber-300' }
+                  ? { text: '3-Way', cls: 'bg-amber-100 text-amber-900 border-amber-200' }
                   : conflict.changeType === 'ours-only'
-                    ? { text: 'Ours', cls: 'bg-indigo-500/20 text-indigo-300' }
+                    ? { text: 'Ours', cls: 'bg-indigo-50 text-indigo-800 border-indigo-200' }
                     : conflict.changeType === 'theirs-only'
-                      ? { text: 'Theirs', cls: 'bg-teal-500/20 text-teal-300' }
-                      : { text: 'Same', cls: 'bg-purple-500/20 text-purple-300' };
+                      ? { text: 'Theirs', cls: 'bg-teal-50 text-teal-800 border-teal-200' }
+                      : { text: 'Same', cls: 'bg-purple-50 text-purple-800 border-purple-200' };
 
               return (
                 <button
@@ -401,22 +406,22 @@ export default function App() {
                   onClick={() => selectConflict(conflict.id)}
                   className={`w-full rounded-lg border p-3 text-left transition ${
                     isSelected
-                      ? 'border-indigo-500/70 bg-indigo-500/15'
-                      : 'border-slate-800/80 bg-slate-900/60 hover:border-slate-700'
+                      ? 'border-stone-900/70 bg-white shadow-xs'
+                      : 'border-stone-200/90 bg-[#fcfbf7] hover:border-stone-300 hover:bg-white'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-100">
+                    <span className="text-xs font-semibold text-stone-900">
                       {formatConflictLabel(conflict)}
                     </span>
                     {choice ? (
                       <span
-                        className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                        className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase ${
                           choice === 'ours'
-                            ? 'bg-indigo-500/20 text-indigo-300'
+                            ? 'border-indigo-200 bg-indigo-50 text-indigo-800'
                             : choice === 'theirs'
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-slate-700 text-slate-200'
+                              ? 'border-teal-200 bg-teal-50 text-teal-800'
+                              : 'border-stone-300 bg-stone-100 text-stone-700'
                         }`}
                       >
                         <Check className="h-2.5 w-2.5" />
@@ -424,13 +429,13 @@ export default function App() {
                       </span>
                     ) : (
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${typeBadge.cls}`}
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${typeBadge.cls}`}
                       >
                         {typeBadge.text}
                       </span>
                     )}
                   </div>
-                  <p className="mt-1 line-clamp-1 text-[11px] text-slate-400">
+                  <p className="mt-1 line-clamp-1 text-[11px] text-stone-500">
                     {conflict.description}
                   </p>
                 </button>
@@ -439,33 +444,45 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Center Workspace */}
-        <main className="flex-1 overflow-y-auto p-6">
+        {/* Center Manuscript Desk */}
+        <main className="flex-1 overflow-y-auto px-8 py-6">
           {viewMode === 'canvas' ? (
             <div className="mx-auto max-w-5xl space-y-4">
+              {/* Compact Legend + Paper Tint Picker */}
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-semibold text-white">
-                    Full Score (Starts from Base) — Click Any Highlighted Region to Review
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Review each proposed edit in full musical context. Previews and accepts patch
-                    live on the score in 0ms.
-                  </p>
-                </div>
-                <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                <div className="flex flex-wrap items-center gap-4 text-xs text-stone-600">
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-sm bg-amber-500/80" />
+                    <span className="h-2.5 w-2.5 rounded-xs bg-amber-600" />
                     3-Way Conflict
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-sm bg-indigo-500/80" />
+                    <span className="h-2.5 w-2.5 rounded-xs bg-indigo-700" />
                     Ours Only
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-sm bg-teal-500/80" />
+                    <span className="h-2.5 w-2.5 rounded-xs bg-teal-700" />
                     Theirs Only
                   </span>
+                </div>
+
+                {/* Paper Color Swatches (defaults to #f8f4e8 from musescore-template) */}
+                <div className="flex items-center gap-2 rounded-full border border-stone-300/80 bg-[#fcfbf7] px-3 py-1 text-[11px] text-stone-600">
+                  <span>Paper</span>
+                  <div className="flex items-center gap-1.5">
+                    {PAPER_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        onClick={() => setPaperColor(preset.color)}
+                        title={`${preset.label} (${preset.color})`}
+                        className={`h-4 w-4 rounded-full border transition ${
+                          paperColor === preset.color
+                            ? 'scale-110 border-stone-900 ring-2 ring-stone-900/20'
+                            : 'border-stone-400/70 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: preset.color }}
+                      />
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -477,6 +494,7 @@ export default function App() {
                 resolutions={state.resolutions}
                 selectedConflictId={selectedConflict?.id ?? null}
                 previewChoice={previewChoice}
+                paperColor={paperColor}
                 museScoreAvailable={state.museScoreAvailable}
                 onSelectConflict={(id) => selectConflict(id)}
               />
@@ -486,18 +504,18 @@ export default function App() {
             <div className="mx-auto max-w-6xl space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h2 className="text-lg font-semibold text-white">
+                  <h2 className="font-serif text-xl font-semibold text-stone-900">
                     {formatConflictLabel(selectedConflict)}
                   </h2>
-                  <p className="text-xs text-slate-400">{selectedConflict.description}</p>
+                  <p className="text-xs text-stone-500">{selectedConflict.description}</p>
                 </div>
 
                 <button
                   onClick={() => setShowXml((v) => !v)}
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
                     showXml
-                      ? 'border-indigo-500/50 bg-indigo-500/15 text-indigo-200'
-                      : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
+                      ? 'border-stone-800 bg-stone-900 text-white'
+                      : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-50'
                   }`}
                 >
                   <Code2 className="h-3.5 w-3.5" />
@@ -506,8 +524,8 @@ export default function App() {
               </div>
 
               {selectedConflict.warnings.length > 0 && (
-                <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-950/40 p-3 text-xs text-amber-200">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div className="flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                   <div className="space-y-1">
                     {selectedConflict.warnings.map((w, idx) => (
                       <p key={idx}>{w}</p>
@@ -529,18 +547,18 @@ export default function App() {
                   return (
                     <div
                       key={opt}
-                      className={`flex flex-col rounded-xl border p-4 transition ${
-                        isChosen ? `${meta.accentBorder} ring-2 ring-white/20` : meta.idleBorder
+                      className={`flex flex-col rounded-xl border p-4 shadow-2xs transition ${
+                        isChosen ? meta.activeCard : meta.idleCard
                       }`}
                     >
                       <div className="mb-3 flex items-center justify-between gap-2">
                         <div>
                           <span
-                            className={`text-[11px] font-semibold uppercase tracking-wider ${meta.eyebrowColor}`}
+                            className={`text-[10px] font-semibold uppercase tracking-wider ${meta.eyebrowColor}`}
                           >
                             {opt === 'base' ? 'Base' : opt === 'ours' ? 'Ours' : 'Theirs'}
                           </span>
-                          <div className="text-sm font-medium text-white">{meta.eyebrow}</div>
+                          <div className="text-sm font-semibold text-stone-900">{meta.eyebrow}</div>
                         </div>
                         <button
                           onClick={() => choose(selectedConflict.id, opt)}
@@ -558,20 +576,22 @@ export default function App() {
                           layout={bundle ? bundle[opt] : null}
                           staffIndex={staffIndexById.get(selectedConflict.staffId ?? '') ?? 0}
                           measureIndex={selectedConflict.measureIndex ?? 0}
+                          paperColor={paperColor}
                         />
                       ) : (
                         <div
-                          className={`rounded-lg border border-slate-700 bg-slate-950 p-5 text-base font-semibold ${meta.textValueColor}`}
+                          className={`rounded-lg border border-stone-200 p-5 font-serif text-lg font-semibold ${meta.textValueColor}`}
+                          style={{ backgroundColor: paperColor }}
                         >
                           {meta.summary}
                         </div>
                       )}
 
-                      <div className="mt-3 rounded-lg bg-slate-950/80 px-3 py-2 font-mono text-xs text-slate-300">
+                      <div className="mt-3 rounded-lg border border-stone-200/80 bg-stone-50 px-3 py-2 font-mono text-xs text-stone-600">
                         {meta.summary}
                       </div>
                       {showXml && (
-                        <pre className="mt-3 max-h-48 overflow-auto rounded-lg bg-slate-950 p-3 font-mono text-[11px] text-slate-400">
+                        <pre className="mt-3 max-h-48 overflow-auto rounded-lg border border-stone-200 bg-stone-100 p-3 font-mono text-[11px] text-stone-700">
                           {meta.xml}
                         </pre>
                       )}
@@ -583,45 +603,45 @@ export default function App() {
           ) : null}
         </main>
 
-        {/* Right Contextual Inspector Drawer (Full Score Overlay mode) */}
+        {/* Right Contextual Inspector Drawer */}
         {viewMode === 'canvas' && selectedConflict && (
-          <aside className="flex w-[420px] shrink-0 flex-col border-l border-slate-800 bg-slate-900/90">
-            <div className="flex items-start justify-between border-b border-slate-800 p-4">
+          <aside className="flex w-[410px] shrink-0 flex-col border-l border-stone-300/75 bg-[#fcfbf7]">
+            <div className="flex items-start justify-between border-b border-stone-200/90 p-4">
               <div>
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-400">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-700">
                   {selectedConflict.changeType === 'conflict'
-                    ? '3-Way Conflict (Choose Base, Ours, or Theirs)'
-                    : 'Proposed Change (Review Against Base)'}
+                    ? '3-Way Choice'
+                    : 'Proposed Change'}
                 </span>
-                <h3 className="text-sm font-semibold text-white">
+                <h3 className="font-serif text-base font-semibold text-stone-900">
                   {formatConflictLabel(selectedConflict)}
                 </h3>
-                <p className="mt-0.5 text-[11px] text-slate-400">
+                <p className="mt-0.5 text-[11px] text-stone-500">
                   {selectedConflict.description}
                 </p>
               </div>
               <button
                 onClick={() => selectConflict(null)}
-                className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="rounded-md p-1 text-stone-400 transition hover:bg-stone-100 hover:text-stone-800"
                 title="Close inspector"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 space-y-4 overflow-y-auto p-4">
+            <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
               {selectedConflict.warnings.length > 0 && (
-                <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/40 p-2.5 text-[11px] text-amber-200">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+                <div className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
                   <div>{selectedConflict.warnings.join(' ')}</div>
                 </div>
               )}
 
-              {/* Live In-Place Full-Score Preview Toggle (0ms instant!) */}
-              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5">
-                <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-slate-300">
-                  <Eye className="h-3.5 w-3.5 text-indigo-400" />
-                  Instant preview in full score on the left:
+              {/* Live In-Place Full-Score Preview Toggle */}
+              <div className="rounded-lg border border-stone-200 bg-[#f6f3eb] p-2.5">
+                <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-stone-600">
+                  <Eye className="h-3.5 w-3.5 text-stone-500" />
+                  Preview in place on full score
                 </div>
                 <div
                   className={`grid gap-1.5 text-[11px] ${
@@ -634,10 +654,10 @@ export default function App() {
                     <button
                       key={opt}
                       onClick={() => setPreviewChoice((cur) => (cur === opt ? null : opt))}
-                      className={`truncate rounded-md px-2 py-1 font-medium transition ${
+                      className={`truncate rounded-md border px-2 py-1 font-medium transition ${
                         previewChoice === opt
-                          ? 'bg-indigo-500 text-white'
-                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          ? 'border-stone-900 bg-stone-900 text-white'
+                          : 'border-stone-200 bg-white text-stone-700 hover:border-stone-400'
                       }`}
                     >
                       {opt === 'base'
@@ -650,29 +670,29 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Render Option Cards (2 cards for 1-sided changes, 3 cards for 3-way conflicts) */}
+              {/* Option Cards */}
               {getAvailableOptions(selectedConflict).map((opt) => {
                 const meta = optionMeta(opt, selectedConflict);
                 const isChosen = currentChoice === opt;
                 return (
                   <div
                     key={opt}
-                    className={`rounded-xl border p-3 transition ${
-                      isChosen ? meta.accentBorder : meta.idleBorder
+                    className={`rounded-xl border p-3.5 transition ${
+                      isChosen ? meta.activeCard : meta.idleCard
                     }`}
                   >
-                    <div className="mb-2 flex items-center justify-between gap-2">
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div
                           className={`text-[10px] font-semibold uppercase tracking-wider ${meta.eyebrowColor}`}
                         >
                           {opt === 'base'
-                            ? 'Source of Truth (Base)'
+                            ? 'Source of Truth'
                             : opt === 'ours'
                               ? 'Ours'
                               : 'Theirs'}
                         </div>
-                        <div className="truncate text-xs font-medium text-white">
+                        <div className="truncate text-xs font-semibold text-stone-900">
                           {meta.eyebrow}
                         </div>
                       </div>
@@ -691,15 +711,17 @@ export default function App() {
                         layout={bundle ? bundle[opt] : null}
                         staffIndex={staffIndexById.get(selectedConflict.staffId ?? '') ?? 0}
                         measureIndex={selectedConflict.measureIndex ?? 0}
+                        paperColor={paperColor}
                       />
                     ) : (
                       <div
-                        className={`rounded bg-slate-900 p-3 text-sm font-semibold ${meta.textValueColor}`}
+                        className={`rounded-lg border border-stone-200 p-3.5 font-serif text-base font-semibold ${meta.textValueColor}`}
+                        style={{ backgroundColor: paperColor }}
                       >
                         {meta.summary}
                       </div>
                     )}
-                    <div className="mt-2 rounded bg-slate-900/90 px-2.5 py-1.5 font-mono text-[11px] text-slate-300">
+                    <div className="mt-2 rounded-md border border-stone-200/70 bg-stone-50 px-2.5 py-1.5 font-mono text-[11px] text-stone-600">
                       {meta.summary}
                     </div>
                   </div>
