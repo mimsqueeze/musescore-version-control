@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import path from 'node:path';
+import os from 'node:os';
 import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { createDemoScenario } from './demo-scores.js';
 import {
   finalizeGitMerge,
@@ -12,6 +14,7 @@ import {
   unpackScoreToWorkspace,
 } from './repo.js';
 import { startResolverServer } from './server.js';
+import { isWorkerConnected } from './musescore.js';
 
 function printHelp(): void {
   console.log(`
@@ -19,6 +22,7 @@ musescore-vcs (msvcs) - Semantic Git VCS & Visual Merge Resolver for MuseScore S
 
 Commands:
   msvcs demo [--port 4173]                  Launch interactive demo with sample Violin/Cello conflicts
+  msvcs install-plugin                      Install the persistent MuseScore 4 Render Worker QML plugin
   msvcs unpack <score.mscz>                 Unpack & canonicalize .mscz into <name>.msvcs/ for Git
   msvcs pack <name.msvcs> [out.mscz]        Repack <name>.msvcs/ back into a MuseScore Studio .mscz
   msvcs save <score.mscz> -m "<message>"    Unpack, stage, and commit score changes to Git
@@ -59,7 +63,35 @@ async function main(): Promise<void> {
     );
     console.log(`\n  MuseScore VCS Visual Merge Resolver (Demo Mode)`);
     console.log(`  Open in browser: ${url}`);
-    console.log(`  Output score:    ${outPath}\n`);
+    console.log(`  Output score:    ${outPath}`);
+    console.log(
+      `  Render engine:   ${
+        isWorkerConnected()
+          ? 'Resident MuseScore 4 Worker (ws://127.0.0.1:4174)'
+          : 'Headless CLI (tip: run "msvcs install-plugin" + open in MuseScore 4 for ~100ms in-process renders)'
+      }\n`
+    );
+    return;
+  }
+
+  if (cmd === 'install-plugin') {
+    const __dirname = path.dirname(fileURLToPath(import.meta.url));
+    const srcPlugin = path.resolve(__dirname, '../../../plugin/musescore-vcs-worker.qml');
+    const pluginsDir =
+      process.platform === 'linux'
+        ? path.join(os.homedir(), '.local', 'share', 'MuseScore', 'MuseScore4', 'plugins')
+        : path.join(os.homedir(), 'Documents', 'MuseScore4', 'Plugins');
+    const destPlugin = path.join(pluginsDir, 'musescore-vcs-worker.qml');
+
+    await fs.mkdir(pluginsDir, { recursive: true });
+    await fs.copyFile(srcPlugin, destPlugin);
+
+    console.log(`\n  Installed MuseScore VCS Render Worker plugin:`);
+    console.log(`  -> ${destPlugin}\n`);
+    console.log(`  Next steps in MuseScore Studio 4:`);
+    console.log(`  1. Open Plugins -> Plugin Manager -> Reload plugins -> Enable "MuseScore VCS Render Worker"`);
+    console.log(`  2. Click Plugins -> MuseScore VCS Render Worker (leave the small window open)`);
+    console.log(`  3. msvcs will auto-connect to ws://127.0.0.1:4174!\n`);
     return;
   }
 

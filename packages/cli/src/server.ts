@@ -13,7 +13,9 @@ import {
 import {
   findMuseScoreBinary,
   isLayoutCached,
+  isWorkerConnected,
   preRenderLayoutsBatch,
+  probeWorkerBriefly,
   renderMscxToSvg,
   renderScoreWithLayout,
 } from './musescore.js';
@@ -61,6 +63,8 @@ export async function startResolverServer(
   port = 4173
 ): Promise<{ server: http.Server; url: string }> {
   const museScoreBin = await findMuseScoreBinary();
+  // Briefly probe if the resident MuseScore 4 QML Render Worker (ws://127.0.0.1:4174) is already open
+  await probeWorkerBriefly(200);
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const webDistDir = path.resolve(__dirname, '../../web/dist');
 
@@ -174,8 +178,9 @@ export async function startResolverServer(
           scoreName: session.scoreName,
           oursLabel: session.oursLabel,
           theirsLabel: session.theirsLabel,
-          museScoreAvailable: Boolean(museScoreBin),
+          museScoreAvailable: Boolean(museScoreBin || isWorkerConnected()),
           museScoreBin,
+          workerConnected: isWorkerConnected(),
           staves: initialAnalysis.staves,
           measureCount: initialAnalysis.measureCount,
           conflicts: initialAnalysis.conflicts,

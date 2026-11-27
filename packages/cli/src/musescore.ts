@@ -5,8 +5,22 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { extractHeaderTexts, parseMscx } from '@musescore-vcs/core';
+import {
+  isWorkerConnected,
+  probeWorkerBriefly,
+  renderBatchViaWorker,
+  startWorkerAutoConnect,
+} from './musescore-worker.js';
 
 const execFileAsync = promisify(execFile);
+
+// Environment passed to headless CLI MuseScore spawns:
+// Setting MUSESAMPLER_PATH prevents MuseScore 4 from spending 2–6 seconds initializing
+// MuseSamplerCoreLib.dll (MuseSounds audio engine) when we only need silent SVG/mpos export!
+const HEADLESS_MS_ENV: NodeJS.ProcessEnv = {
+  ...process.env,
+  MUSESAMPLER_PATH: process.env.MUSESAMPLER_PATH || 'disabled',
+};
 
 const CANDIDATE_PATHS = [
   process.env.MUSESCORE_BIN,
@@ -79,13 +93,16 @@ const layoutCache = new Map<string, RenderedScoreLayout>();
 const inFlightSvgs = new Map<string, Promise<string>>();
 const inFlightLayouts = new Map<string, Promise<RenderedScoreLayout>>();
 
-// Two-lane priority serializer for MuseScore CLI spawns:
+// Two-lane priority serializer for MuseScore renders:
 // - 'high' (live user clicks / initial bundle) always runs before 'low' (speculative prefetch).
+// - If a 'high' request arrives while a 'low' CLI prefetch is running, the 'low' CLI process is
+//   immediately aborted so a user's live click NEVER waits behind a stale background prefetch!
 // - Only the latest queued 'low' prefetch is kept so stale background batches never pile up.
 type QueuePriority = 'high' | 'low';
 
 interface QueueItem {
-  fn: () => Promise<void>;
+  fn: (signal: AbortSignal) => Promise<void>;
+  priority: QueuePriority;
   resolve: () => void;
   reject: (err: unknown) => void;
 }
@@ -93,30 +110,54 @@ interface QueueItem {
 const highQueue: QueueItem[] = [];
 let pendingLow: QueueItem | null = null;
 let queueRunning = false;
+let activeLowAbort: AbortController | null = null;
 
 function pumpQueue(): void {
   if (queueRunning) return;
-  const next = highQueue.shift() ?? (pendingLow ? (() => { const p = pendingLow; pendingLow = null; return p; })() : null);
+  const next =
+    highQueue.shift() ??
+    (pendingLow
+      ? (() => {
+          const p = pendingLow;
+          pendingLow = null;
+          return p;
+        })()
+      : null);
   if (!next) return;
 
   queueRunning = true;
+  const controller = new AbortController();
+  if (next.priority === 'low') {
+    activeLowAbort = controller;
+  }
+
   next
-    .fn()
+    .fn(controller.signal)
     .then(
       () => next.resolve(),
       (err) => next.reject(err)
     )
     .finally(() => {
+      if (activeLowAbort === controller) {
+        activeLowAbort = null;
+      }
       queueRunning = false;
       pumpQueue();
     });
 }
 
-function runSerialized(fn: () => Promise<void>, priority: QueuePriority = 'high'): Promise<void> {
+function runSerialized(
+  fn: (signal: AbortSignal) => Promise<void>,
+  priority: QueuePriority = 'high'
+): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const item: QueueItem = { fn, resolve, reject };
+    const item: QueueItem = { fn, priority, resolve, reject };
     if (priority === 'high') {
       highQueue.push(item);
+      // Immediately interrupt an active low-priority background CLI prefetch
+      if (activeLowAbort) {
+        activeLowAbort.abort();
+      }
     } else {
       if (pendingLow) {
         // Supersede older not-yet-started prefetch cleanly
@@ -401,10 +442,12 @@ export async function preRenderExcerptsBatch(mscxList: string[]): Promise<void> 
 
     const jobPath = path.join(tmpDir, 'job.json');
     await fs.writeFile(jobPath, JSON.stringify(jobs), 'utf8');
-    await runSerialized(async () => {
+    await runSerialized(async (signal) => {
       await execFileAsync(binary, ['-T', '8', '-j', jobPath], {
         timeout: 60000,
         windowsHide: true,
+        env: HEADLESS_MS_ENV,
+        signal,
       });
     }, 'high');
 
@@ -443,8 +486,9 @@ export async function preRenderLayoutsBatch(
   mscxList: string[],
   priority: QueuePriority = 'high'
 ): Promise<void> {
+  startWorkerAutoConnect();
   const binary = await findMuseScoreBinary();
-  if (!binary) return;
+  if (!binary && !isWorkerConnected()) return;
 
   // Quick pre-filter before even touching the queue
   const deduped: Array<{ hash: string; mscx: string }> = [];
@@ -457,7 +501,7 @@ export async function preRenderLayoutsBatch(
   }
   if (deduped.length === 0) return;
 
-  await runSerialized(async () => {
+  await runSerialized(async (signal) => {
     const uniquePending: Array<{
       hash: string;
       mscx: string;
@@ -483,21 +527,54 @@ export async function preRenderLayoutsBatch(
 
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'msvcs-layoutbatch-'));
     try {
-      const jobs: Array<{ in: string; out: string[] }> = [];
+      const cliJobs: Array<{ in: string; out: string[] }> = [];
+      const workerJobs: Array<{ in: string; svgOut: string; mposOut: string }> = [];
       for (let i = 0; i < uniquePending.length; i++) {
         const inPath = path.join(tmpDir, `score_${i}.mscx`);
         const svgOut = path.join(tmpDir, `page_${i}.svg`);
         const mposOut = path.join(tmpDir, `pos_${i}.mpos`);
         await fs.writeFile(inPath, uniquePending[i].mscx, 'utf8');
-        jobs.push({ in: inPath, out: [svgOut, mposOut] });
+        cliJobs.push({ in: inPath, out: [svgOut, mposOut] });
+        workerJobs.push({ in: inPath, svgOut, mposOut });
       }
 
-      const jobPath = path.join(tmpDir, 'job.json');
-      await fs.writeFile(jobPath, JSON.stringify(jobs), 'utf8');
-      await execFileAsync(binary, ['-j', jobPath], {
-        timeout: 60000,
-        windowsHide: true,
-      });
+      const t0 = Date.now();
+      let renderedVia: string | null = null;
+
+      // 1. Prefer persistent in-process MuseScore Studio 4.7+ WebSocket worker (~80–150ms!)
+      if (isWorkerConnected()) {
+        const workerRes = await renderBatchViaWorker(tmpDir, workerJobs);
+        if (workerRes) {
+          const outFiles = await fs.readdir(tmpDir);
+          const hasAllOutputs = uniquePending.every((_, i) =>
+            outFiles.some((f) => f === `page_${i}.svg` || f === `page_${i}-1.svg`)
+          );
+          if (hasAllOutputs) {
+            renderedVia = `worker:${workerRes.engine}`;
+          }
+        }
+      }
+
+      // 2. Transparent fallback to headless CLI `-j` with MUSESAMPLER_PATH=disabled (skips 5.6s audio init)
+      if (!renderedVia) {
+        if (!binary) {
+          throw new Error('MuseScore 4 binary not found and Render Worker is disconnected.');
+        }
+        const jobPath = path.join(tmpDir, 'job.json');
+        await fs.writeFile(jobPath, JSON.stringify(cliJobs), 'utf8');
+        await execFileAsync(binary, ['-j', jobPath], {
+          timeout: 60000,
+          windowsHide: true,
+          env: HEADLESS_MS_ENV,
+          signal,
+        });
+        renderedVia = 'cli';
+      }
+
+      const dt = Date.now() - t0;
+      console.log(
+        `  [msvcs] Engraved ${uniquePending.length} score(s) via ${renderedVia} in ${dt} ms (${priority})`
+      );
 
       for (let i = 0; i < uniquePending.length; i++) {
         const item = uniquePending[i];
@@ -522,6 +599,8 @@ export async function preRenderLayoutsBatch(
     }
   }, priority);
 }
+
+export { isWorkerConnected, probeWorkerBriefly };
 
 export async function renderMscxToSvg(mscx: string): Promise<string> {
   const hash = hashMscx(mscx);
