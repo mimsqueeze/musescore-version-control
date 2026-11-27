@@ -235,9 +235,21 @@ export function buildStitchedContinuousScore(
     cursorX += width;
   }
 
+  // Trim excess dead paper below the bottom-most staff while leaving generous room (~700 SVG units)
+  // for dynamics (mp/f/ff), ledger lines, slurs, and bottom highlight boxes.
+  let maxStaffBottom = 0;
+  for (const mb of stitchedMeasures) {
+    const lastBand = mb.staffBands[mb.staffBands.length - 1];
+    if (lastBand && lastBand.bottom > maxStaffBottom) {
+      maxStaffBottom = lastBand.bottom;
+    }
+  }
+  const trimmedHeight =
+    maxStaffBottom > 0 ? Math.min(totalHeight, Math.ceil(maxStaffBottom + 700)) : totalHeight;
+
   return {
     totalWidth: cursorX,
-    totalHeight,
+    totalHeight: trimmedHeight,
     runs,
     measures: stitchedMeasures,
     firstStripSourceKey: runs[0]?.sourceKey ?? 'base',

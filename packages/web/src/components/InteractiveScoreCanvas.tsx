@@ -463,12 +463,16 @@ export function InteractiveScoreCanvas({
                 const vb = useStitched
                   ? { x: 0, y: 0, width: stitched!.totalWidth, height: stitched!.totalHeight }
                   : page.viewBox;
-                // Scale cleanly by zoom; taller base height for 4+ staves so every staff stays crisp
-                const baseContinuousHeight = Math.max(460, 220 + staves.length * 125);
-                const continuousHeightPx = Math.round(baseContinuousHeight * zoom);
+                // Keep musical notation scale consistent (~0.075 px/SVG unit at 100% zoom)
+                // so trimming excess blank bottom paper makes the card tighter without zooming notes up
+                const continuousScale = 0.075 * zoom;
+                const continuousHeightPx = Math.max(
+                  260,
+                  Math.round(vb.height * continuousScale)
+                );
                 const continuousWidthPx = Math.max(
                   640,
-                  Math.round((vb.width / Math.max(1, vb.height)) * continuousHeightPx)
+                  Math.round(vb.width * continuousScale)
                 );
                 const pageWidthPx = Math.round(920 * zoom);
 
