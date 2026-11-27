@@ -243,7 +243,7 @@ export function InteractiveScoreCanvas({
     <div
       ref={scrollContainerRef}
       tabIndex={0}
-      className="min-h-0 flex-1 overflow-auto px-6 py-4 outline-none"
+      className="score-scroll min-h-0 flex-1 overflow-auto px-6 py-4 outline-none"
     >
       {!museScoreAvailable ? (
         <div

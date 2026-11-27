@@ -484,6 +484,7 @@ export default function App() {
 
   return (
     <div
+      data-theme={theme}
       className={`flex h-screen flex-col overflow-hidden transition-colors duration-200 ${
         isDark ? 'bg-[#171614] text-stone-100' : 'bg-[#efeae0] text-stone-900'
       }`}
