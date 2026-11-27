@@ -432,6 +432,28 @@ export function mergeScores(
     }
   }
 
+  // Order conflicts chronologically through the score:
+  // 1) Header text (Title, Composer, ...) -> 2) Metadata -> 3) Measures by starting measure
+  // ascending (tie-breaking top-to-bottom by staff order, then shorter phrase first).
+  const staffOrder = new Map(staves.map((s, idx) => [s.id, idx]));
+  const kindRank = (kind: MergeConflict['kind']) =>
+    kind === 'text' ? 0 : kind === 'metadata' ? 1 : 2;
+  conflicts.sort((a, b) => {
+    const ka = kindRank(a.kind);
+    const kb = kindRank(b.kind);
+    if (ka !== kb) return ka - kb;
+    if (a.kind === 'measure' && b.kind === 'measure') {
+      const ma = a.measureIndex ?? 0;
+      const mb = b.measureIndex ?? 0;
+      if (ma !== mb) return ma - mb;
+      const sa = staffOrder.get(a.staffId ?? '') ?? 999;
+      const sb = staffOrder.get(b.staffId ?? '') ?? 999;
+      if (sa !== sb) return sa - sb;
+      return (a.endMeasureIndex ?? ma) - (b.endMeasureIndex ?? mb);
+    }
+    return 0;
+  });
+
   const mergedMscx = formatXml(serializeNode(outDoc));
 
   return {

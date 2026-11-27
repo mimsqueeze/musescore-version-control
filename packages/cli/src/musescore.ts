@@ -5,12 +5,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { extractHeaderTexts, parseMscx } from '@musescore-vcs/core';
-import {
-  isWorkerConnected,
-  probeWorkerBriefly,
-  renderBatchViaWorker,
-  startWorkerAutoConnect,
-} from './musescore-worker.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -486,9 +480,8 @@ export async function preRenderLayoutsBatch(
   mscxList: string[],
   priority: QueuePriority = 'high'
 ): Promise<void> {
-  startWorkerAutoConnect();
   const binary = await findMuseScoreBinary();
-  if (!binary && !isWorkerConnected()) return;
+  if (!binary) return;
 
   // Quick pre-filter before even touching the queue
   const deduped: Array<{ hash: string; mscx: string }> = [];
@@ -528,53 +521,22 @@ export async function preRenderLayoutsBatch(
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'msvcs-layoutbatch-'));
     try {
       const cliJobs: Array<{ in: string; out: string[] }> = [];
-      const workerJobs: Array<{ in: string; svgOut: string; mposOut: string }> = [];
       for (let i = 0; i < uniquePending.length; i++) {
         const inPath = path.join(tmpDir, `score_${i}.mscx`);
         const svgOut = path.join(tmpDir, `page_${i}.svg`);
         const mposOut = path.join(tmpDir, `pos_${i}.mpos`);
         await fs.writeFile(inPath, uniquePending[i].mscx, 'utf8');
         cliJobs.push({ in: inPath, out: [svgOut, mposOut] });
-        workerJobs.push({ in: inPath, svgOut, mposOut });
       }
 
-      const t0 = Date.now();
-      let renderedVia: string | null = null;
-
-      // 1. Prefer persistent in-process MuseScore Studio 4.7+ WebSocket worker (~80–150ms!)
-      if (isWorkerConnected()) {
-        const workerRes = await renderBatchViaWorker(tmpDir, workerJobs);
-        if (workerRes) {
-          const outFiles = await fs.readdir(tmpDir);
-          const hasAllOutputs = uniquePending.every((_, i) =>
-            outFiles.some((f) => f === `page_${i}.svg` || f === `page_${i}-1.svg`)
-          );
-          if (hasAllOutputs) {
-            renderedVia = `worker:${workerRes.engine}`;
-          }
-        }
-      }
-
-      // 2. Transparent fallback to headless CLI `-j` with MUSESAMPLER_PATH=disabled (skips 5.6s audio init)
-      if (!renderedVia) {
-        if (!binary) {
-          throw new Error('MuseScore 4 binary not found and Render Worker is disconnected.');
-        }
-        const jobPath = path.join(tmpDir, 'job.json');
-        await fs.writeFile(jobPath, JSON.stringify(cliJobs), 'utf8');
-        await execFileAsync(binary, ['-j', jobPath], {
-          timeout: 60000,
-          windowsHide: true,
-          env: HEADLESS_MS_ENV,
-          signal,
-        });
-        renderedVia = 'cli';
-      }
-
-      const dt = Date.now() - t0;
-      console.log(
-        `  [msvcs] Engraved ${uniquePending.length} score(s) via ${renderedVia} in ${dt} ms (${priority})`
-      );
+      const jobPath = path.join(tmpDir, 'job.json');
+      await fs.writeFile(jobPath, JSON.stringify(cliJobs), 'utf8');
+      await execFileAsync(binary, ['-j', jobPath], {
+        timeout: 60000,
+        windowsHide: true,
+        env: HEADLESS_MS_ENV,
+        signal,
+      });
 
       for (let i = 0; i < uniquePending.length; i++) {
         const item = uniquePending[i];
@@ -599,8 +561,6 @@ export async function preRenderLayoutsBatch(
     }
   }, priority);
 }
-
-export { isWorkerConnected, probeWorkerBriefly };
 
 export async function renderMscxToSvg(mscx: string): Promise<string> {
   const hash = hashMscx(mscx);

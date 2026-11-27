@@ -362,4 +362,38 @@ describe('musescore-vcs core', () => {
     expect(resolveColumnSource(col1, { 'staff-1:m-1-2': 'theirs', 'staff-2:m-2': 'base' }).source).toBe('theirs');
     expect(resolveColumnSource(col1, { 'staff-1:m-1-2': 'theirs', 'staff-2:m-2': 'ours' }).source).toBe('extra');
   });
+
+  it('orders measure conflicts chronologically by starting measure (staff order as tie-breaker)', () => {
+    const base = makeScore({
+      violinMeasures: [
+        measure(quarterNote(60, 14), true),
+        measure(quarterNote(60, 14)),
+        measure(quarterNote(60, 14)),
+      ],
+      celloMeasures: [
+        measure(wholeRest, true),
+        measure(wholeRest),
+        measure(wholeRest),
+      ],
+    });
+    const ours = makeScore({
+      violinMeasures: [
+        measure(quarterNote(60, 14), true),
+        measure(quarterNote(60, 14)),
+        measure(quarterNote(67, 15)), // staff-1 m.3
+      ],
+      celloMeasures: [
+        measure(quarterNote(48, 14), true), // staff-2 m.1 (earlier measure than staff-1 m.3!)
+        measure(wholeRest),
+        measure(quarterNote(50, 16)), // staff-2 m.3 (tie with staff-1 m.3 -> staff-1 first)
+      ],
+    });
+
+    const merged = mergeScores(base, ours, base);
+    expect(merged.conflicts.map((c) => c.id)).toEqual([
+      'staff-2:m-1',
+      'staff-1:m-3',
+      'staff-2:m-3',
+    ]);
+  });
 });
