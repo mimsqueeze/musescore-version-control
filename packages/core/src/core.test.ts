@@ -277,4 +277,60 @@ describe('musescore-vcs core', () => {
     expect(resolved.mergedMscx).toContain('<metaTag name="workTitle">Bob Title</metaTag>');
     expect(resolved.mergedMscx).toContain('<text>Alice &amp; Bob</text>');
   });
+
+  it('coalesces contiguous changed measures into a single musical phrase conflict', () => {
+    const base = makeScore({
+      violinMeasures: [
+        measure(quarterNote(60, 14), true),
+        measure(quarterNote(62, 16)),
+        measure(quarterNote(64, 18)),
+        measure(quarterNote(65, 13)),
+      ],
+      celloMeasures: [
+        measure(wholeRest, true),
+        measure(wholeRest),
+        measure(wholeRest),
+        measure(wholeRest),
+      ],
+    });
+    const ours = makeScore({
+      violinMeasures: [
+        measure(quarterNote(60, 14), true),
+        measure(quarterNote(67, 15)),
+        measure(quarterNote(69, 17)),
+        measure(quarterNote(72, 14)),
+      ],
+      celloMeasures: [
+        measure(wholeRest, true),
+        measure(wholeRest),
+        measure(wholeRest),
+        measure(wholeRest),
+      ],
+    });
+    const theirs = makeScore({
+      violinMeasures: [
+        measure(quarterNote(60, 14), true),
+        measure(quarterNote(65, 13)),
+        measure(quarterNote(60, 14)),
+        measure(quarterNote(62, 16)),
+      ],
+      celloMeasures: [
+        measure(wholeRest, true),
+        measure(wholeRest),
+        measure(wholeRest),
+        measure(wholeRest),
+      ],
+    });
+
+    const pending = mergeScores(base, ours, theirs);
+    expect(pending.conflicts).toHaveLength(1);
+    expect(pending.conflicts[0].id).toBe('staff-1:m-2-4');
+    expect(pending.conflicts[0].measureNumber).toBe(2);
+    expect(pending.conflicts[0].endMeasureNumber).toBe(4);
+
+    const resolved = mergeScores(base, ours, theirs, { 'staff-1:m-2-4': 'ours' });
+    expect(resolved.status).toBe('clean');
+    expect(resolved.mergedMscx).toContain('<pitch>67</pitch>');
+    expect(resolved.mergedMscx).toContain('<pitch>72</pitch>');
+  });
 });

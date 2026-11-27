@@ -74,6 +74,10 @@ export interface MergeConflict {
   staffName?: string;
   measureIndex?: number;
   measureNumber?: number;
+  /** Inclusive end measure index (0-based) for multi-measure phrases; equals measureIndex for 1 bar */
+  endMeasureIndex?: number;
+  /** Inclusive end measure number (1-based) for multi-measure phrases */
+  endMeasureNumber?: number;
   textStyle?: string;
   metaKey?: string;
   description: string;

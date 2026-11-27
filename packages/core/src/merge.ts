@@ -299,6 +299,18 @@ export function mergeScores(
     );
     maxMeasureCount = Math.max(maxMeasureCount, totalMeasures);
 
+    interface ChangedMeasureEntry {
+      m: number;
+      changeType: ReviewChangeType;
+      bEl?: XmlElement;
+      oEl?: XmlElement;
+      tEl?: XmlElement;
+      bSum?: ReturnType<typeof summarizeMeasure>;
+      oSum?: ReturnType<typeof summarizeMeasure>;
+      tSum?: ReturnType<typeof summarizeMeasure>;
+    }
+
+    const changedEntries: ChangedMeasureEntry[] = [];
     for (let m = 0; m < totalMeasures; m++) {
       const bEl = baseMeasures[m];
       const oEl = oursMeasures[m];
@@ -315,57 +327,104 @@ export function mergeScores(
       const changeType = classifyChange(bCan, oCan, tCan);
       if (!changeType) continue;
 
-      const conflictId = `staff-${staffId}:m-${m + 1}`;
-      const conflictWarnings: string[] = [];
-      if (
-        bSum?.hasCrossMeasureSpanner ||
-        oSum?.hasCrossMeasureSpanner ||
-        tSum?.hasCrossMeasureSpanner
-      ) {
-        conflictWarnings.push(
-          'Contains a cross-measure spanner (slur, tie, or hairpin). Verify adjacent barlines after resolving.'
-        );
-      }
+      changedEntries.push({ m, changeType, bEl, oEl, tEl, bSum, oSum, tSum });
+    }
 
+    // Coalesce contiguous measures with the same changeType into a single musical phrase
+    const groups: ChangedMeasureEntry[][] = [];
+    for (const entry of changedEntries) {
+      const lastGroup = groups[groups.length - 1];
+      if (
+        lastGroup &&
+        lastGroup[0].changeType === entry.changeType &&
+        lastGroup[lastGroup.length - 1].m === entry.m - 1
+      ) {
+        lastGroup.push(entry);
+      } else {
+        groups.push([entry]);
+      }
+    }
+
+    for (const group of groups) {
+      const first = group[0];
+      const last = group[group.length - 1];
+      const isPhrase = group.length > 1;
+      const conflictId = isPhrase
+        ? `staff-${staffId}:m-${first.m + 1}-${last.m + 1}`
+        : `staff-${staffId}:m-${first.m + 1}`;
       const choice = resolutions[conflictId];
+
       if (choice) {
-        const chosenEl = choice === 'theirs' ? tEl : choice === 'ours' ? oEl : bEl;
-        if (chosenEl && outMeasures[m]) {
-          const imported = cloneIntoDoc(outDoc, chosenEl);
-          outStaffEl.replaceChild(imported, outMeasures[m]);
-          outMeasures[m] = imported;
-        } else if (chosenEl && !outMeasures[m]) {
-          const imported = cloneIntoDoc(outDoc, chosenEl);
-          outStaffEl.appendChild(imported);
-          outMeasures[m] = imported;
-        } else if (!chosenEl && outMeasures[m]) {
-          outStaffEl.removeChild(outMeasures[m]);
+        for (const item of group) {
+          const chosenEl =
+            choice === 'theirs' ? item.tEl : choice === 'ours' ? item.oEl : item.bEl;
+          if (chosenEl && outMeasures[item.m]) {
+            const imported = cloneIntoDoc(outDoc, chosenEl);
+            outStaffEl.replaceChild(imported, outMeasures[item.m]);
+            outMeasures[item.m] = imported;
+          } else if (chosenEl && !outMeasures[item.m]) {
+            const imported = cloneIntoDoc(outDoc, chosenEl);
+            outStaffEl.appendChild(imported);
+            outMeasures[item.m] = imported;
+          } else if (!chosenEl && outMeasures[item.m]) {
+            outStaffEl.removeChild(outMeasures[item.m]);
+          }
         }
       } else {
+        const hasSpanner = group.some(
+          (item) =>
+            item.bSum?.hasCrossMeasureSpanner ||
+            item.oSum?.hasCrossMeasureSpanner ||
+            item.tSum?.hasCrossMeasureSpanner
+        );
+        const conflictWarnings = hasSpanner
+          ? [
+              'Contains a cross-measure spanner (slur, tie, or hairpin). Verify adjacent barlines after resolving.',
+            ]
+          : [];
+
+        const rangeLabel = isPhrase
+          ? `${group.length}-bar phrase (mm. ${first.m + 1}–${last.m + 1})`
+          : `measure ${first.m + 1}`;
+
         const description =
-          changeType === 'conflict'
-            ? `Both branches edited ${staffName}, measure ${m + 1} (3-way choice)`
-            : changeType === 'ours-only'
-              ? `Proposed edit to ${staffName}, measure ${m + 1} from Ours`
-              : changeType === 'theirs-only'
-                ? `Proposed edit to ${staffName}, measure ${m + 1} from Theirs`
-                : `Both branches made the same edit to ${staffName}, measure ${m + 1}`;
+          first.changeType === 'conflict'
+            ? `Both branches edited ${staffName} ${rangeLabel}`
+            : first.changeType === 'ours-only'
+              ? `Proposed edit to ${staffName} ${rangeLabel}`
+              : first.changeType === 'theirs-only'
+                ? `Proposed edit to ${staffName} ${rangeLabel}`
+                : `Both branches made the same edit to ${staffName} ${rangeLabel}`;
+
+        const summarizeGroup = (
+          picker: (item: ChangedMeasureEntry) => ReturnType<typeof summarizeMeasure> | undefined,
+          fallback: string
+        ) => {
+          if (!isPhrase) return picker(first)?.notesSummary ?? fallback;
+          const preview = group
+            .slice(0, 2)
+            .map((it) => `m.${it.m + 1}: ${picker(it)?.notesSummary ?? fallback}`)
+            .join('  ·  ');
+          return group.length > 2 ? `${preview}  (+${group.length - 2} more bars)` : preview;
+        };
 
         conflicts.push({
           id: conflictId,
           kind: 'measure',
-          changeType,
+          changeType: first.changeType,
           staffId,
           staffName,
-          measureIndex: m,
-          measureNumber: m + 1,
+          measureIndex: first.m,
+          measureNumber: first.m + 1,
+          endMeasureIndex: last.m,
+          endMeasureNumber: last.m + 1,
           description,
-          baseSummary: bSum?.notesSummary ?? '(measure absent)',
-          oursSummary: oSum?.notesSummary ?? '(measure removed)',
-          theirsSummary: tSum?.notesSummary ?? '(measure removed)',
-          baseXml: bEl ? serializeNode(bEl) : '',
-          oursXml: oEl ? serializeNode(oEl) : '',
-          theirsXml: tEl ? serializeNode(tEl) : '',
+          baseSummary: summarizeGroup((it) => it.bSum, '(measure absent)'),
+          oursSummary: summarizeGroup((it) => it.oSum, '(measure removed)'),
+          theirsSummary: summarizeGroup((it) => it.tSum, '(measure removed)'),
+          baseXml: group.map((it) => (it.bEl ? serializeNode(it.bEl) : '')).join('\n'),
+          oursXml: group.map((it) => (it.oEl ? serializeNode(it.oEl) : '')).join('\n'),
+          theirsXml: group.map((it) => (it.tEl ? serializeNode(it.tEl) : '')).join('\n'),
           warnings: conflictWarnings,
         });
       }

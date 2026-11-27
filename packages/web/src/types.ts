@@ -21,6 +21,8 @@ export interface MergeConflict {
   staffName?: string;
   measureIndex?: number;
   measureNumber?: number;
+  endMeasureIndex?: number;
+  endMeasureNumber?: number;
   textStyle?: string;
   metaKey?: string;
   description: string;

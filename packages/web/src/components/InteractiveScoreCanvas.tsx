@@ -19,6 +19,9 @@ interface InteractiveScoreCanvasProps {
   selectedConflictId: string | null;
   previewChoice: ConflictChoice | null;
   paperColor: string;
+  oursLabel: string;
+  theirsLabel: string;
+  isDark: boolean;
   museScoreAvailable: boolean;
   onSelectConflict: (conflictId: string) => void;
 }
@@ -28,8 +31,13 @@ function getBoxVisuals(
   choice: ConflictChoice | undefined,
   isSelected: boolean,
   previewChoice: ConflictChoice | null,
-  targetLabel: string
+  targetLabel: string,
+  oursLabel: string,
+  theirsLabel: string
 ) {
+  const oursTag = oursLabel.toUpperCase();
+  const theirsTag = theirsLabel.toUpperCase();
+
   let fill = 'rgba(217, 119, 6, 0.13)';
   let stroke = '#b45309';
   let badgeBg = '#92400e';
@@ -40,12 +48,12 @@ function getBoxVisuals(
       fill = 'rgba(79, 70, 229, 0.10)';
       stroke = '#4338ca';
       badgeBg = '#3730a3';
-      badgeText = `OURS · ${targetLabel}`;
+      badgeText = `${oursTag} · ${targetLabel}`;
     } else if (conflict.changeType === 'theirs-only') {
       fill = 'rgba(13, 148, 136, 0.11)';
       stroke = '#0f766e';
       badgeBg = '#115e59';
-      badgeText = `THEIRS · ${targetLabel}`;
+      badgeText = `${theirsTag} · ${targetLabel}`;
     } else if (conflict.changeType === 'both-identical') {
       fill = 'rgba(147, 51, 234, 0.10)';
       stroke = '#7e22ce';
@@ -56,12 +64,12 @@ function getBoxVisuals(
     fill = 'rgba(79, 70, 229, 0.06)';
     stroke = '#4338ca';
     badgeBg = '#3730a3';
-    badgeText = `✓ OURS · ${targetLabel}`;
+    badgeText = `✓ ${oursTag} · ${targetLabel}`;
   } else if (choice === 'theirs') {
     fill = 'rgba(13, 148, 136, 0.07)';
     stroke = '#0f766e';
     badgeBg = '#115e59';
-    badgeText = `✓ THEIRS · ${targetLabel}`;
+    badgeText = `✓ ${theirsTag} · ${targetLabel}`;
   } else if (choice === 'base') {
     fill = 'rgba(120, 113, 108, 0.07)';
     stroke = '#57534e';
@@ -70,16 +78,18 @@ function getBoxVisuals(
   }
 
   if (isSelected && previewChoice) {
-    badgeText = `PREVIEW ${previewChoice.toUpperCase()} · ${targetLabel}`;
+    const pName =
+      previewChoice === 'base'
+        ? 'BASE'
+        : previewChoice === 'ours'
+          ? oursTag
+          : theirsTag;
+    badgeText = `PREVIEW ${pName} · ${targetLabel}`;
   }
 
   return { fill, stroke, badgeBg, badgeText };
 }
 
-/**
- * Renders the full engraved Base score on warm archival paper (#f8f4e8) and composites
- * accepted/previewed measure & title patches directly from pre-rendered Ours/Theirs SVGs in 0ms.
- */
 export function InteractiveScoreCanvas({
   bundle,
   bundleError,
@@ -89,6 +99,9 @@ export function InteractiveScoreCanvas({
   selectedConflictId,
   previewChoice,
   paperColor,
+  oursLabel,
+  theirsLabel,
+  isDark,
   museScoreAvailable,
   onSelectConflict,
 }: InteractiveScoreCanvasProps) {
@@ -110,7 +123,7 @@ export function InteractiveScoreCanvas({
     return (
       <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-stone-300 bg-[#f8f4e8] p-10 text-sm text-stone-600">
         <Music2 className="h-5 w-5" />
-        <span>Install MuseScore Studio 4 to enable full-score interactive overlays.</span>
+        <span>Install MuseScore Studio 4 to enable full-score overlays.</span>
       </div>
     );
   }
@@ -131,10 +144,7 @@ export function InteractiveScoreCanvas({
       >
         <Loader2 className="h-6 w-6 animate-spin text-stone-700" />
         <span className="font-serif text-base font-medium text-stone-800">
-          Engraving Base, Ours &amp; Theirs with MuseScore Studio 4...
-        </span>
-        <span className="text-xs text-stone-500">
-          One-time warmup — after this, every preview, accept, and reset renders in 0ms.
+          Engraving score with MuseScore Studio 4...
         </span>
       </div>
     );
@@ -161,24 +171,30 @@ export function InteractiveScoreCanvas({
     (c) => c.kind === 'text' && c.textStyle !== undefined
   );
 
-  function getMeasureRect(version: ConflictChoice, measureIndex: number, staffId: string) {
+  function getSingleMeasureRect(version: ConflictChoice, measureIndex: number, staffId: string) {
     const mBox = measureMaps[version].get(measureIndex);
     if (!mBox) return null;
     const sIdx = staffIndexById.get(staffId) ?? 0;
     const band = mBox.staffBands[sIdx] ?? mBox.staffBands[0];
-    const padX = 28;
     const padY = 175;
     return {
       page: mBox.page,
-      x: mBox.x - padX,
+      systemY: mBox.y,
+      x: mBox.x,
       y: band.top - padY,
-      width: mBox.width + padX * 2,
+      width: mBox.width,
       height: band.bottom - band.top + padY * 2,
       staffTop: band.top,
       staffBottom: band.bottom,
-      rawX: mBox.x,
-      rawWidth: mBox.width,
     };
+  }
+
+  function getConflictMeasureRange(c: MergeConflict): number[] {
+    const start = c.measureIndex ?? 0;
+    const end = c.endMeasureIndex ?? start;
+    const indices: number[] = [];
+    for (let m = start; m <= end; m++) indices.push(m);
+    return indices;
   }
 
   function effectiveVersionFor(conflict: MergeConflict): ConflictChoice {
@@ -193,7 +209,11 @@ export function InteractiveScoreCanvas({
         return (
           <div
             key={page.page}
-            className="relative overflow-hidden rounded-xl border border-stone-300/90 shadow-[0_12px_36px_-12px_rgba(41,37,36,0.18),0_2px_6px_rgba(41,37,36,0.06)]"
+            className={`relative overflow-hidden rounded-xl border ${
+              isDark
+                ? 'border-stone-700/80 shadow-[0_16px_44px_-12px_rgba(0,0,0,0.6)]'
+                : 'border-stone-300/90 shadow-[0_12px_36px_-12px_rgba(41,37,36,0.18),0_2px_6px_rgba(41,37,36,0.06)]'
+            }`}
             style={{ backgroundColor: paperColor }}
           >
             {/* Tinted Base MuseScore Engraved SVG */}
@@ -208,7 +228,7 @@ export function InteractiveScoreCanvas({
               className="pointer-events-none absolute inset-0 h-full w-full"
               preserveAspectRatio="xMidYMid meet"
             >
-              {/* 1. Composite patched header texts (Title / Composer / etc.) on matching paperColor */}
+              {/* 1. Patched Header Texts (Title / Composer / etc.) */}
               {textConflicts.map((conflict) => {
                 const activeVer = effectiveVersionFor(conflict);
                 if (activeVer === 'base') return null;
@@ -246,50 +266,52 @@ export function InteractiveScoreCanvas({
                 );
               })}
 
-              {/* 2. Composite patched measures on matching paperColor */}
+              {/* 2. Patched Measures (individually per measure across single bars or multi-bar phrases) */}
               {measureConflicts.map((conflict) => {
                 const activeVer = effectiveVersionFor(conflict);
                 if (activeVer === 'base') return null;
 
-                const dst = getMeasureRect('base', conflict.measureIndex!, conflict.staffId!);
-                const src = getMeasureRect(activeVer, conflict.measureIndex!, conflict.staffId!);
-                if (!dst || !src || dst.page !== page.page) return null;
+                return getConflictMeasureRange(conflict).map((mIdx) => {
+                  const dst = getSingleMeasureRect('base', mIdx, conflict.staffId!);
+                  const src = getSingleMeasureRect(activeVer, mIdx, conflict.staffId!);
+                  if (!dst || !src || dst.page !== page.page) return null;
 
-                const srcInner = pageInners[activeVer][src.page] ?? '';
-                const lineGap = (dst.staffBottom - dst.staffTop) / 4;
-                const staffLineYs = [0, 1, 2, 3, 4].map((i) => dst.staffTop + i * lineGap);
+                  const srcInner = pageInners[activeVer][src.page] ?? '';
+                  const lineGap = (dst.staffBottom - dst.staffTop) / 4;
+                  const staffLineYs = [0, 1, 2, 3, 4].map((i) => dst.staffTop + i * lineGap);
 
-                return (
-                  <g key={`patch-m-${conflict.id}`}>
-                    <rect
-                      x={dst.rawX + 10}
-                      y={dst.y}
-                      width={Math.max(0, dst.rawWidth - 20)}
-                      height={dst.height}
-                      fill={paperColor}
-                    />
-                    {staffLineYs.map((ly, idx) => (
-                      <line
-                        key={idx}
-                        x1={dst.rawX}
-                        y1={ly}
-                        x2={dst.rawX + dst.rawWidth}
-                        y2={ly}
-                        stroke="#000000"
-                        strokeWidth={9.09}
+                  return (
+                    <g key={`patch-m-${conflict.id}-${mIdx}`}>
+                      <rect
+                        x={dst.x + 10}
+                        y={dst.y}
+                        width={Math.max(0, dst.width - 20)}
+                        height={dst.height}
+                        fill={paperColor}
                       />
-                    ))}
-                    <svg
-                      x={dst.rawX + 12}
-                      y={dst.y}
-                      width={Math.max(0, dst.rawWidth - 24)}
-                      height={dst.height}
-                      viewBox={`${src.rawX + 8} ${src.y} ${Math.max(1, src.rawWidth - 16)} ${src.height}`}
-                      preserveAspectRatio="xMidYMid meet"
-                      dangerouslySetInnerHTML={{ __html: srcInner }}
-                    />
-                  </g>
-                );
+                      {staffLineYs.map((ly, idx) => (
+                        <line
+                          key={idx}
+                          x1={dst.x}
+                          y1={ly}
+                          x2={dst.x + dst.width}
+                          y2={ly}
+                          stroke="#000000"
+                          strokeWidth={9.09}
+                        />
+                      ))}
+                      <svg
+                        x={dst.x + 12}
+                        y={dst.y}
+                        width={Math.max(0, dst.width - 24)}
+                        height={dst.height}
+                        viewBox={`${src.x + 8} ${src.y} ${Math.max(1, src.width - 16)} ${src.height}`}
+                        preserveAspectRatio="xMidYMid meet"
+                        dangerouslySetInnerHTML={{ __html: srcInner }}
+                      />
+                    </g>
+                  );
+                });
               })}
 
               {/* 3. Clickable Header Text Highlight Boxes */}
@@ -308,7 +330,9 @@ export function InteractiveScoreCanvas({
                   choice,
                   isSelected,
                   previewChoice,
-                  labelName
+                  labelName,
+                  oursLabel,
+                  theirsLabel
                 );
 
                 const padX = 180;
@@ -317,8 +341,8 @@ export function InteractiveScoreCanvas({
                 const ry = box.y - padY;
                 const rw = box.width + padX * 2;
                 const rh = box.height + padY * 2;
-                const pillWidth = Math.max(badgeText.length * 82 + 120, 1180);
-                const pillHeight = 205;
+                const pillWidth = Math.max(badgeText.length * 80 + 115, 1120);
+                const pillHeight = 198;
                 const pillX = rx + 20;
                 const pillY = Math.max(vb.y + 20, ry - pillHeight - 24);
 
@@ -344,16 +368,16 @@ export function InteractiveScoreCanvas({
                       y={pillY}
                       width={pillWidth}
                       height={pillHeight}
-                      rx={56}
+                      rx={54}
                       fill={badgeBg}
                     />
                     <text
-                      x={pillX + 60}
-                      y={pillY + 138}
+                      x={pillX + 56}
+                      y={pillY + 134}
                       fill="#fafaf9"
-                      fontSize={108}
+                      fontSize={104}
                       fontWeight={700}
-                      letterSpacing="3"
+                      letterSpacing="2.5"
                       fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
                     >
                       {badgeText}
@@ -362,10 +386,13 @@ export function InteractiveScoreCanvas({
                 );
               })}
 
-              {/* 4. Clickable Measure Highlight Boxes */}
+              {/* 4. Clickable Measure & Phrase Highlight Boxes (one seamless box per system row!) */}
               {measureConflicts.map((conflict) => {
-                const rect = getMeasureRect('base', conflict.measureIndex!, conflict.staffId!);
-                if (!rect || rect.page !== page.page) return null;
+                const indices = getConflictMeasureRange(conflict);
+                const startNum = conflict.measureNumber ?? 1;
+                const endNum = conflict.endMeasureNumber ?? startNum;
+                const rangeTag =
+                  endNum > startNum ? `mm. ${startNum}–${endNum}` : `m.${startNum}`;
 
                 const choice = resolutions[conflict.id];
                 const isSelected = conflict.id === selectedConflictId;
@@ -374,52 +401,97 @@ export function InteractiveScoreCanvas({
                   choice,
                   isSelected,
                   previewChoice,
-                  `m.${conflict.measureNumber}`
+                  rangeTag,
+                  oursLabel,
+                  theirsLabel
                 );
 
-                const pillWidth = Math.max(badgeText.length * 78 + 115, 1080);
-                const pillHeight = 200;
-                const pillX = rect.x + 20;
-                const pillY = Math.max(vb.y + 20, rect.y - pillHeight - 22);
+                // Group phrase measures by system row on this page
+                const rectsOnPage = indices
+                  .map((mIdx) => getSingleMeasureRect('base', mIdx, conflict.staffId!))
+                  .filter((r): r is NonNullable<typeof r> => Boolean(r && r.page === page.page));
 
-                return (
-                  <g
-                    key={conflict.id}
-                    onClick={() => onSelectConflict(conflict.id)}
-                    className="pointer-events-auto cursor-pointer transition-opacity hover:opacity-95"
-                  >
-                    <title>{conflict.description} — Click to review</title>
-                    <rect
-                      x={rect.x}
-                      y={rect.y}
-                      width={rect.width}
-                      height={rect.height}
-                      rx={70}
-                      fill={fill}
-                      stroke={stroke}
-                      strokeWidth={isSelected ? 40 : 22}
-                    />
-                    <rect
-                      x={pillX}
-                      y={pillY}
-                      width={pillWidth}
-                      height={pillHeight}
-                      rx={56}
-                      fill={badgeBg}
-                    />
-                    <text
-                      x={pillX + 58}
-                      y={pillY + 135}
-                      fill="#fafaf9"
-                      fontSize={105}
-                      fontWeight={700}
-                      letterSpacing="3"
-                      fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
+                if (rectsOnPage.length === 0) return null;
+
+                const rowGroups: Array<typeof rectsOnPage> = [];
+                for (const r of rectsOnPage) {
+                  const last = rowGroups[rowGroups.length - 1];
+                  if (last && Math.abs(last[0].systemY - r.systemY) < 120) {
+                    last.push(r);
+                  } else {
+                    rowGroups.push([r]);
+                  }
+                }
+
+                // Only show the full pill badge on the very first row of the phrase across the whole score
+                const firstGlobalRect = getSingleMeasureRect(
+                  'base',
+                  indices[0],
+                  conflict.staffId!
+                );
+
+                return rowGroups.map((row, rowIdx) => {
+                  const padX = 28;
+                  const rx = Math.min(...row.map((r) => r.x)) - padX;
+                  const rightX = Math.max(...row.map((r) => r.x + r.width)) + padX;
+                  const rw = rightX - rx;
+                  const ry = row[0].y;
+                  const rh = row[0].height;
+
+                  const isPhraseStartRow =
+                    firstGlobalRect &&
+                    firstGlobalRect.page === page.page &&
+                    Math.abs(firstGlobalRect.systemY - row[0].systemY) < 120 &&
+                    rowIdx === 0;
+
+                  const pillWidth = Math.max(badgeText.length * 76 + 110, 1060);
+                  const pillHeight = 194;
+                  const pillX = rx + 20;
+                  const pillY = Math.max(vb.y + 20, ry - pillHeight - 20);
+
+                  return (
+                    <g
+                      key={`${conflict.id}-row-${rowIdx}`}
+                      onClick={() => onSelectConflict(conflict.id)}
+                      className="pointer-events-auto cursor-pointer transition-opacity hover:opacity-95"
                     >
-                      {badgeText}
-                    </text>
-                  </g>
-                );
+                      <title>{conflict.description} — Click to review</title>
+                      <rect
+                        x={rx}
+                        y={ry}
+                        width={rw}
+                        height={rh}
+                        rx={70}
+                        fill={fill}
+                        stroke={stroke}
+                        strokeWidth={isSelected ? 40 : 22}
+                      />
+                      {isPhraseStartRow && (
+                        <>
+                          <rect
+                            x={pillX}
+                            y={pillY}
+                            width={pillWidth}
+                            height={pillHeight}
+                            rx={52}
+                            fill={badgeBg}
+                          />
+                          <text
+                            x={pillX + 54}
+                            y={pillY + 132}
+                            fill="#fafaf9"
+                            fontSize={102}
+                            fontWeight={700}
+                            letterSpacing="2.5"
+                            fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
+                          >
+                            {badgeText}
+                          </text>
+                        </>
+                      )}
+                    </g>
+                  );
+                });
               })}
             </svg>
           </div>

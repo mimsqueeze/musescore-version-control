@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Music2 } from 'lucide-react';
-import type { RenderedScoreLayout } from '../types.ts';
+import type { MeasureBox, RenderedScoreLayout } from '../types.ts';
 
 /**
  * Strips the outer <svg ...>...</svg> wrapper and optional full-page white background path
@@ -12,7 +12,6 @@ export function extractSvgInnerMarkup(svg: string, stripBackground = true): stri
   if (openEnd === -1 || closeStart === -1) return '';
   let inner = svg.slice(openEnd + 1, closeStart);
   if (stripBackground) {
-    // Strip MuseScore 4's hardcoded white full-page backdrop path
     inner = inner.replace(/<path[^>]*fill="#ffffff"[^>]*\/>/i, '');
   }
   return inner;
@@ -23,54 +22,100 @@ export function extractSvgInnerMarkup(svg: string, stripBackground = true): stri
  * with a custom archival paper tint (e.g. #f8f4e8 from musescore-template).
  */
 export function tintMuseScoreSvg(svg: string, paperColor: string): string {
-  return svg.replace(
-    /(<path[^>]*fill=")#ffffff("[^>]*\/>)/i,
-    `$1${paperColor}$2`
-  );
+  return svg.replace(/(<path[^>]*fill=")#ffffff("[^>]*\/>)/i, `$1${paperColor}$2`);
 }
 
 interface MeasureCropSvgProps {
   layout: RenderedScoreLayout | null;
   staffIndex: number;
-  measureIndex: number;
+  startMeasureIndex: number;
+  endMeasureIndex?: number;
   paperColor?: string;
 }
 
+interface RowSlice {
+  key: string;
+  viewBox: string;
+  inner: string;
+}
+
 /**
- * Renders a razor-sharp single-measure sheet music snippet in 0ms directly from the
- * already-loaded full-score MuseScore SVG via viewBox cropping on warm paper.
+ * Renders a single measure OR a multi-measure musical phrase (stacked cleanly by system row)
+ * in 0ms directly from the already-loaded full-score MuseScore SVG via viewBox cropping.
  */
 export function MeasureCropSvg({
   layout,
   staffIndex,
-  measureIndex,
+  startMeasureIndex,
+  endMeasureIndex,
   paperColor = '#f8f4e8',
 }: MeasureCropSvgProps) {
-  const crop = useMemo(() => {
-    if (!layout) return null;
-    const mBox = layout.measures.find((m) => m.measureIndex === measureIndex);
-    if (!mBox) return null;
-    const page = layout.pages.find((p) => p.page === mBox.page);
-    if (!page) return null;
-    const band = mBox.staffBands[staffIndex] ?? mBox.staffBands[0];
+  const endIdx = endMeasureIndex ?? startMeasureIndex;
 
-    const padX = 110;
-    const padY = 230;
-    const vx = Math.max(page.viewBox.x, mBox.x - padX);
-    const vy = Math.max(page.viewBox.y, band.top - padY);
-    const vw = mBox.width + padX * 2;
-    const vh = band.bottom - band.top + padY * 2;
+  const rows: RowSlice[] = useMemo(() => {
+    if (!layout) return [];
 
-    return {
-      viewBox: `${vx} ${vy} ${vw} ${vh}`,
-      inner: extractSvgInnerMarkup(page.svg, true),
-    };
-  }, [layout, staffIndex, measureIndex]);
+    const selected: MeasureBox[] = [];
+    for (let m = startMeasureIndex; m <= endIdx; m++) {
+      const box = layout.measures.find((item) => item.measureIndex === m);
+      if (box) selected.push(box);
+    }
+    if (selected.length === 0) return [];
 
-  if (!crop) {
+    // Group contiguous measures on the same page & system row
+    const systemGroups: MeasureBox[][] = [];
+    for (const box of selected) {
+      const prev = systemGroups[systemGroups.length - 1];
+      if (
+        prev &&
+        prev[0].page === box.page &&
+        Math.abs(prev[0].y - box.y) < 120
+      ) {
+        prev.push(box);
+      } else {
+        systemGroups.push([box]);
+      }
+    }
+
+    const pageInnerCache = new Map<number, string>();
+    const result: RowSlice[] = [];
+
+    for (const group of systemGroups) {
+      const pageNum = group[0].page;
+      const page = layout.pages.find((p) => p.page === pageNum);
+      if (!page) continue;
+
+      let inner = pageInnerCache.get(pageNum);
+      if (inner === undefined) {
+        inner = extractSvgInnerMarkup(page.svg, true);
+        pageInnerCache.set(pageNum, inner);
+      }
+
+      const band = group[0].staffBands[staffIndex] ?? group[0].staffBands[0];
+      const minX = Math.min(...group.map((g) => g.x));
+      const maxX = Math.max(...group.map((g) => g.x + g.width));
+
+      const padX = group.length > 1 ? 85 : 110;
+      const padY = 230;
+      const vx = Math.max(page.viewBox.x, minX - padX);
+      const vy = Math.max(page.viewBox.y, band.top - padY);
+      const vw = maxX - minX + padX * 2;
+      const vh = band.bottom - band.top + padY * 2;
+
+      result.push({
+        key: `${pageNum}-${group[0].measureIndex}-${group[group.length - 1].measureIndex}`,
+        viewBox: `${vx} ${vy} ${vw} ${vh}`,
+        inner,
+      });
+    }
+
+    return result;
+  }, [layout, staffIndex, startMeasureIndex, endIdx]);
+
+  if (rows.length === 0) {
     return (
       <div
-        className="flex min-h-[86px] items-center justify-center gap-2 rounded-lg border border-dashed border-stone-300 p-4 text-xs text-stone-500"
+        className="flex min-h-[78px] items-center justify-center gap-2 rounded-lg border border-dashed border-stone-300 p-4 text-xs text-stone-500"
         style={{ backgroundColor: paperColor }}
       >
         <Music2 className="h-4 w-4" />
@@ -81,15 +126,18 @@ export function MeasureCropSvg({
 
   return (
     <div
-      className="overflow-hidden rounded-lg border border-stone-300/80 px-3 py-2 shadow-[inset_0_1px_2px_rgba(28,25,23,0.05)]"
+      className="space-y-1.5 overflow-hidden rounded-lg border border-stone-300/80 px-2.5 py-2 shadow-[inset_0_1px_2px_rgba(28,25,23,0.05)]"
       style={{ backgroundColor: paperColor }}
     >
-      <svg
-        viewBox={crop.viewBox}
-        className="block h-auto max-h-[148px] w-full"
-        preserveAspectRatio="xMidYMid meet"
-        dangerouslySetInnerHTML={{ __html: crop.inner }}
-      />
+      {rows.map((row) => (
+        <svg
+          key={row.key}
+          viewBox={row.viewBox}
+          className="block h-auto max-h-[130px] w-full"
+          preserveAspectRatio="xMidYMid meet"
+          dangerouslySetInnerHTML={{ __html: row.inner }}
+        />
+      ))}
     </div>
   );
 }
