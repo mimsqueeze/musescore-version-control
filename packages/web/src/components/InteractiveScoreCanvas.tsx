@@ -113,6 +113,7 @@ export function InteractiveScoreCanvas({
   const zoomRef = useRef(zoom);
   const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
   const stitchedRef = useRef<StitchedContinuousScore | null>(null);
+  const displayLayoutRef = useRef<RenderedScoreLayout | null>(null);
   zoomRef.current = zoom;
 
   const isContinuous = layoutMode === 'continuous';
@@ -163,6 +164,7 @@ export function InteractiveScoreCanvas({
 
   // Display exact natively re-engraved layout when ready; otherwise show Base + 0ms clean patches
   const displayLayout = exactLayout ?? bundle?.base ?? null;
+  displayLayoutRef.current = displayLayout;
   const usingExactLayout = Boolean(exactLayout);
 
   const tintedDisplayPages = useMemo(() => {
@@ -240,39 +242,104 @@ export function InteractiveScoreCanvas({
     };
   }, [onZoomChange, layoutMode]);
 
-  // Smoothly scroll the horizontal ribbon to center the selected conflict when switching changes
+  // Smoothly scroll the score viewport to center the selected conflict in BOTH Horizontal & Page views
   useEffect(() => {
-    if (layoutMode !== 'continuous' || !bundle || !selectedConflictId) return;
+    if (!bundle || !selectedConflictId) return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
     const conflict = conflicts.find((c) => c.id === selectedConflictId);
-    const activeStitched = stitchedRef.current;
-    const measuresSource = activeStitched?.measures ?? bundle.base.measures;
-    const totalW = activeStitched?.totalWidth ?? bundle.base.pages[0]?.viewBox.width ?? 0;
-    if (!conflict || totalW <= 0) return;
+    if (!conflict) return;
 
-    let targetCenterX = 0;
-    if (conflict.kind === 'measure' && conflict.measureIndex !== undefined) {
-      const startBox = measuresSource.find((m) => m.measureIndex === conflict.measureIndex);
-      const endBox = measuresSource.find(
-        (m) => m.measureIndex === (conflict.endMeasureIndex ?? conflict.measureIndex)
-      );
-      if (startBox && endBox) {
-        targetCenterX = (startBox.x + endBox.x + endBox.width) / 2;
+    if (layoutMode === 'continuous') {
+      const activeStitched = stitchedRef.current;
+      const measuresSource = activeStitched?.measures ?? bundle.base.measures;
+      const totalW = activeStitched?.totalWidth ?? bundle.base.pages[0]?.viewBox.width ?? 0;
+      if (totalW <= 0) return;
+
+      let targetCenterX = 0;
+      if (conflict.kind === 'measure' && conflict.measureIndex !== undefined) {
+        const startBox = measuresSource.find((m) => m.measureIndex === conflict.measureIndex);
+        const endBox = measuresSource.find(
+          (m) => m.measureIndex === (conflict.endMeasureIndex ?? conflict.measureIndex)
+        );
+        if (startBox && endBox) {
+          targetCenterX = (startBox.x + endBox.x + endBox.width) / 2;
+        }
+      } else if (conflict.kind === 'text' && conflict.textStyle) {
+        const hBox = bundle.base.headerTexts.find((h) => h.style === conflict.textStyle);
+        if (hBox) targetCenterX = hBox.x + hBox.width / 2;
       }
-    } else if (conflict.kind === 'text' && conflict.textStyle) {
-      const hBox = bundle.base.headerTexts.find((h) => h.style === conflict.textStyle);
-      if (hBox) targetCenterX = hBox.x + hBox.width / 2;
+
+      const ratio = targetCenterX / totalW;
+      const scrollTarget = Math.max(
+        0,
+        ratio * container.scrollWidth - container.clientWidth * 0.42
+      );
+      container.scrollTo({ left: scrollTarget, behavior: 'smooth' });
+      return;
     }
 
-    const ratio = targetCenterX / totalW;
-    const scrollTarget = Math.max(
-      0,
-      ratio * container.scrollWidth - container.clientWidth * 0.42
-    );
-    container.scrollTo({ left: scrollTarget, behavior: 'smooth' });
-  }, [selectedConflictId, layoutMode, bundle, conflicts]);
+    // Page mode: locate the conflict's target page & exact staff band vertically (and horizontally if zoomed)
+    const raf = window.requestAnimationFrame(() => {
+      const layout = displayLayoutRef.current ?? bundle.base;
+      let targetPage = 0;
+      let targetX = 0;
+      let targetY = 0;
+      let found = false;
+
+      if (conflict.kind === 'measure' && conflict.measureIndex !== undefined) {
+        const startBox = layout.measures.find((m) => m.measureIndex === conflict.measureIndex);
+        if (startBox) {
+          targetPage = startBox.page;
+          const sIdx = staves.findIndex((s) => s.id === conflict.staffId);
+          const band = startBox.staffBands[sIdx >= 0 ? sIdx : 0] ?? startBox.staffBands[0];
+          targetX = startBox.x + startBox.width / 2;
+          targetY = band ? (band.top + band.bottom) / 2 : startBox.y + startBox.height / 2;
+          found = true;
+        }
+      } else if (conflict.kind === 'text' && conflict.textStyle) {
+        const hBox = layout.headerTexts.find((h) => h.style === conflict.textStyle);
+        if (hBox) {
+          targetPage = hBox.page;
+          targetX = hBox.x + hBox.width / 2;
+          targetY = hBox.y + hBox.height / 2;
+          found = true;
+        }
+      }
+
+      if (!found) return;
+      const pageMeta = layout.pages.find((p) => p.page === targetPage);
+      const pageEl = container.querySelector<HTMLElement>(`[data-page-index="${targetPage}"]`);
+      if (!pageMeta || !pageEl || pageMeta.viewBox.height <= 0 || pageMeta.viewBox.width <= 0) {
+        return;
+      }
+
+      const containerRect = container.getBoundingClientRect();
+      const pageRect = pageEl.getBoundingClientRect();
+      const pageTopInScroll = pageRect.top - containerRect.top + container.scrollTop;
+      const pageLeftInScroll = pageRect.left - containerRect.left + container.scrollLeft;
+
+      const yRatio = (targetY - pageMeta.viewBox.y) / pageMeta.viewBox.height;
+      const xRatio = (targetX - pageMeta.viewBox.x) / pageMeta.viewBox.width;
+
+      const scrollTop = Math.max(
+        0,
+        pageTopInScroll + yRatio * pageEl.clientHeight - container.clientHeight * 0.42
+      );
+      const scrollLeft =
+        container.scrollWidth > container.clientWidth
+          ? Math.max(
+              0,
+              pageLeftInScroll + xRatio * pageEl.clientWidth - container.clientWidth * 0.5
+            )
+          : 0;
+
+      container.scrollTo({ top: scrollTop, left: scrollLeft, behavior: 'smooth' });
+    });
+
+    return () => window.cancelAnimationFrame(raf);
+  }, [selectedConflictId, layoutMode, bundle, conflicts, staves]);
 
   const staffIndexById = new Map(staves.map((s, idx) => [s.id, idx]));
 
@@ -416,6 +483,7 @@ export function InteractiveScoreCanvas({
                 return (
                   <div
                     key={`${layoutMode}-${page.page}`}
+                    data-page-index={page.page}
                     className={`relative overflow-hidden rounded-xl border ${
                       isContinuous ? '' : 'mx-auto'
                     } ${
