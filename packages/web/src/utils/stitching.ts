@@ -235,8 +235,8 @@ export function buildStitchedContinuousScore(
     cursorX += width;
   }
 
-  // Trim excess dead paper below the bottom-most staff while leaving generous room (~700 SVG units)
-  // for dynamics (mp/f/ff), ledger lines, slurs, and bottom highlight boxes.
+  // Trim excess dead paper below the bottom-most staff while keeping balanced editorial
+  // breathing room (~1250 SVG units) to mirror the top title/header space and frame dynamics/boxes.
   let maxStaffBottom = 0;
   for (const mb of stitchedMeasures) {
     const lastBand = mb.staffBands[mb.staffBands.length - 1];
@@ -245,7 +245,7 @@ export function buildStitchedContinuousScore(
     }
   }
   const trimmedHeight =
-    maxStaffBottom > 0 ? Math.min(totalHeight, Math.ceil(maxStaffBottom + 700)) : totalHeight;
+    maxStaffBottom > 0 ? Math.min(totalHeight, Math.ceil(maxStaffBottom + 1250)) : totalHeight;
 
   return {
     totalWidth: cursorX,
