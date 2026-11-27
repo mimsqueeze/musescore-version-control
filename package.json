@@ -1,5 +1,5 @@
 {
-  "name": "musescore-vcs",
+  "name": "musescore-version-control",
   "version": "0.1.0",
   "private": true,
   "description": "Git-backed semantic version control and visual merge conflict resolver for MuseScore Studio (.mscz / .mscx)",
