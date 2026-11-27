@@ -3,7 +3,8 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
-  Eye,
+  ChevronLeft,
+  ChevronRight,
   FileMusic,
   FileText,
   GalleryHorizontalEnd,
@@ -41,7 +42,6 @@ export default function App() {
   const [zoom, setZoom] = useState<number>(0.85);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [previewChoice, setPreviewChoice] = useState<ConflictChoice | null>(null);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -104,6 +104,18 @@ export default function App() {
     [state, selectedId]
   );
 
+  const currentIndex = useMemo(() => {
+    if (!state || !selectedConflict) return -1;
+    return state.conflicts.findIndex((c) => c.id === selectedConflict.id);
+  }, [state, selectedConflict]);
+
+  const prevConflict =
+    state && currentIndex > 0 ? state.conflicts[currentIndex - 1] : null;
+  const nextConflict =
+    state && currentIndex >= 0 && currentIndex < state.conflicts.length - 1
+      ? state.conflicts[currentIndex + 1]
+      : null;
+
   const resolvedCount = useMemo(() => {
     if (!state) return 0;
     return state.conflicts.filter((c) => Boolean(state.resolutions[c.id])).length;
@@ -118,7 +130,13 @@ export default function App() {
 
   function selectConflict(id: string | null) {
     setSelectedId(id);
-    setPreviewChoice(null);
+  }
+
+  function getAvailableOptions(c: MergeConflict): ConflictChoice[] {
+    if (c.changeType === 'ours-only') return ['ours', 'base'];
+    if (c.changeType === 'theirs-only') return ['theirs', 'base'];
+    if (c.changeType === 'both-identical') return ['ours', 'base'];
+    return ['ours', 'theirs', 'base'];
   }
 
   function adjustZoom(delta: number) {
@@ -128,34 +146,69 @@ export default function App() {
     });
   }
 
-  async function choose(conflictId: string, choice: ConflictChoice) {
-    if (!state) return;
-    setPreviewChoice(null);
-    setError(null);
-    const nextResolutions = { ...state.resolutions, [conflictId]: choice };
-    setState({
-      ...state,
-      resolutions: nextResolutions,
-      remainingConflicts: state.conflicts.filter((c) => !nextResolutions[c.id]).length,
-      savedOutputPath: null,
-    });
-
-    try {
-      const res = await fetch('/api/resolve', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resolutions: { [conflictId]: choice } }),
+  const choose = useCallback(
+    async (conflictId: string, choice: ConflictChoice) => {
+      if (!state) return;
+      setError(null);
+      const nextResolutions = { ...state.resolutions, [conflictId]: choice };
+      setState({
+        ...state,
+        resolutions: nextResolutions,
+        remainingConflicts: state.conflicts.filter((c) => !nextResolutions[c.id]).length,
+        savedOutputPath: null,
       });
-      if (!res.ok) throw new Error(`Failed to save resolution (${res.status})`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save resolution');
+
+      try {
+        const res = await fetch('/api/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resolutions: { [conflictId]: choice } }),
+        });
+        if (!res.ok) throw new Error(`Failed to save resolution (${res.status})`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to save resolution');
+      }
+    },
+    [state]
+  );
+
+  // Keyboard shortcuts: Left/Right arrows step Prev/Next; 1/2/3 pick an option card
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'ArrowLeft' && prevConflict) {
+        e.preventDefault();
+        setSelectedId(prevConflict.id);
+      } else if (e.key === 'ArrowRight' && nextConflict) {
+        e.preventDefault();
+        setSelectedId(nextConflict.id);
+      } else if (selectedConflict && (e.key === '1' || e.key === '2' || e.key === '3')) {
+        const opts = getAvailableOptions(selectedConflict);
+        const picked = opts[Number(e.key) - 1];
+        if (picked) {
+          e.preventDefault();
+          void choose(selectedConflict.id, picked);
+        }
+      }
     }
-  }
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [prevConflict, nextConflict, selectedConflict, choose]);
 
   async function resetSession() {
     if (!state) return;
     setResetting(true);
-    setPreviewChoice(null);
     setError(null);
     setState({
       ...state,
@@ -223,13 +276,6 @@ export default function App() {
       return style.charAt(0).toUpperCase() + style.slice(1);
     }
     return c.metaKey ?? 'Metadata';
-  }
-
-  function getAvailableOptions(c: MergeConflict): ConflictChoice[] {
-    if (c.changeType === 'ours-only') return ['ours', 'base'];
-    if (c.changeType === 'theirs-only') return ['theirs', 'base'];
-    if (c.changeType === 'both-identical') return ['ours', 'base'];
-    return ['ours', 'theirs', 'base'];
   }
 
   function optionMeta(opt: ConflictChoice, c: MergeConflict) {
@@ -715,7 +761,6 @@ export default function App() {
               conflicts={state.conflicts}
               resolutions={state.resolutions}
               selectedConflictId={selectedConflict?.id ?? null}
-              previewChoice={previewChoice}
               oursLabel={state.oursLabel}
               theirsLabel={state.theirsLabel}
               isDark={isDark}
@@ -725,12 +770,12 @@ export default function App() {
           </div>
 
           {/* Adaptive Conflict Resolution Inspector:
-              - Bottom dock with side-by-side cards in Horizontal mode
-              - Right sidebar in Page mode */}
+              - Bottom dock with side-by-side cards + Prev/Next footer in Horizontal mode
+              - Right sidebar + Prev/Next footer in Page mode */}
           {selectedConflict &&
             (isHorizontal ? (
               <section
-                className={`flex max-h-[42vh] shrink-0 flex-col border-t ${
+                className={`flex max-h-[45vh] shrink-0 flex-col border-t ${
                   isDark
                     ? 'border-stone-800 bg-[#1e1d1a]'
                     : 'border-stone-300/80 bg-[#fcfbf7]'
@@ -754,55 +799,20 @@ export default function App() {
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-3">
-                    {/* Inline Preview Toggle */}
-                    <div className="flex items-center gap-1.5 text-[11px]">
-                      <span
-                        className={`inline-flex items-center gap-1 ${
-                          isDark ? 'text-stone-400' : 'text-stone-500'
-                        }`}
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        Preview:
-                      </span>
-                      {getAvailableOptions(selectedConflict).map((opt) => (
-                        <button
-                          key={opt}
-                          onClick={() => setPreviewChoice((cur) => (cur === opt ? null : opt))}
-                          className={`rounded-md border px-2 py-0.5 font-medium transition ${
-                            previewChoice === opt
-                              ? isDark
-                                ? 'border-stone-200 bg-stone-100 text-stone-950'
-                                : 'border-stone-900 bg-stone-900 text-white'
-                              : isDark
-                                ? 'border-stone-700 bg-stone-800 text-stone-300 hover:border-stone-500'
-                                : 'border-stone-200 bg-white text-stone-700 hover:border-stone-400'
-                          }`}
-                        >
-                          {opt === 'base'
-                            ? 'Base'
-                            : opt === 'ours'
-                              ? state.oursLabel
-                              : state.theirsLabel}
-                        </button>
-                      ))}
-                    </div>
-
-                    <button
-                      onClick={() => selectConflict(null)}
-                      className={`rounded-md p-1 transition ${
-                        isDark
-                          ? 'text-stone-400 hover:bg-stone-800 hover:text-white'
-                          : 'text-stone-400 hover:bg-stone-100 hover:text-stone-800'
-                      }`}
-                      title="Close panel"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
+                  <button
+                    onClick={() => selectConflict(null)}
+                    className={`rounded-md p-1 transition ${
+                      isDark
+                        ? 'text-stone-400 hover:bg-stone-800 hover:text-white'
+                        : 'text-stone-400 hover:bg-stone-100 hover:text-stone-800'
+                    }`}
+                    title="Close panel"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
 
-                <div className="overflow-y-auto px-5 py-3.5">
+                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
                   {selectedConflict.warnings.length > 0 && (
                     <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-400/50 bg-amber-500/10 p-2 text-[11px] text-amber-700 dark:text-amber-300">
                       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -821,6 +831,57 @@ export default function App() {
                       renderOptionCard(opt, selectedConflict)
                     )}
                   </div>
+                </div>
+
+                {/* Bounded Previous / Next Navigation Bar directly below the option cards */}
+                <div
+                  className={`flex shrink-0 items-center justify-between gap-3 border-t px-5 py-2 ${
+                    isDark
+                      ? 'border-stone-800 bg-[#1a1916]'
+                      : 'border-stone-200/90 bg-[#f6f3eb]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={!prevConflict}
+                    onClick={() => prevConflict && selectConflict(prevConflict.id)}
+                    title={prevConflict ? `Previous: ${formatConflictLabel(prevConflict)} (←)` : 'First change'}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                      isDark
+                        ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
+                        : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
+                    }`}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <span>
+                      {prevConflict ? formatConflictLabel(prevConflict) : 'Previous'}
+                    </span>
+                  </button>
+
+                  <span
+                    className={`font-mono text-[11px] ${
+                      isDark ? 'text-stone-400' : 'text-stone-500'
+                    }`}
+                  >
+                    Change {currentIndex + 1} of {state.conflicts.length}
+                  </span>
+
+                  <button
+                    type="button"
+                    disabled={!nextConflict}
+                    onClick={() => nextConflict && selectConflict(nextConflict.id)}
+                    title={nextConflict ? `Next: ${formatConflictLabel(nextConflict)} (→)` : 'Last change'}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                      isDark
+                        ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
+                        : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
+                    }`}
+                  >
+                    <span>
+                      {nextConflict ? formatConflictLabel(nextConflict) : 'Next'}
+                    </span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </section>
             ) : (
@@ -869,56 +930,56 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* In-Place Score Preview Bar */}
-                  <div
-                    className={`rounded-lg border p-2.5 ${
-                      isDark
-                        ? 'border-stone-800 bg-stone-900/70'
-                        : 'border-stone-200 bg-[#f6f3eb]'
-                    }`}
-                  >
-                    <div
-                      className={`mb-1.5 flex items-center gap-1.5 text-[11px] font-medium ${
-                        isDark ? 'text-stone-400' : 'text-stone-600'
-                      }`}
-                    >
-                      <Eye className="h-3.5 w-3.5" />
-                      Preview on score
-                    </div>
-                    <div
-                      className={`grid gap-1.5 text-[11px] ${
-                        getAvailableOptions(selectedConflict).length === 3
-                          ? 'grid-cols-3'
-                          : 'grid-cols-2'
-                      }`}
-                    >
-                      {getAvailableOptions(selectedConflict).map((opt) => (
-                        <button
-                          key={opt}
-                          onClick={() => setPreviewChoice((cur) => (cur === opt ? null : opt))}
-                          className={`truncate rounded-md border px-2 py-1 font-medium transition ${
-                            previewChoice === opt
-                              ? isDark
-                                ? 'border-stone-200 bg-stone-100 text-stone-950'
-                                : 'border-stone-900 bg-stone-900 text-white'
-                              : isDark
-                                ? 'border-stone-700 bg-stone-800 text-stone-300 hover:border-stone-500'
-                                : 'border-stone-200 bg-white text-stone-700 hover:border-stone-400'
-                          }`}
-                        >
-                          {opt === 'base'
-                            ? 'Base'
-                            : opt === 'ours'
-                              ? state.oursLabel
-                              : state.theirsLabel}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
                   {getAvailableOptions(selectedConflict).map((opt) =>
                     renderOptionCard(opt, selectedConflict)
                   )}
+                </div>
+
+                {/* Bounded Previous / Next Footer in Page Mode */}
+                <div
+                  className={`flex shrink-0 items-center justify-between gap-2 border-t px-4 py-2.5 ${
+                    isDark
+                      ? 'border-stone-800 bg-[#1a1916]'
+                      : 'border-stone-200/90 bg-[#f6f3eb]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    disabled={!prevConflict}
+                    onClick={() => prevConflict && selectConflict(prevConflict.id)}
+                    title={prevConflict ? `Previous: ${formatConflictLabel(prevConflict)} (←)` : 'First change'}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                      isDark
+                        ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
+                        : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
+                    }`}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Prev
+                  </button>
+
+                  <span
+                    className={`font-mono text-[11px] ${
+                      isDark ? 'text-stone-400' : 'text-stone-500'
+                    }`}
+                  >
+                    {currentIndex + 1} / {state.conflicts.length}
+                  </span>
+
+                  <button
+                    type="button"
+                    disabled={!nextConflict}
+                    onClick={() => nextConflict && selectConflict(nextConflict.id)}
+                    title={nextConflict ? `Next: ${formatConflictLabel(nextConflict)} (→)` : 'Last change'}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                      isDark
+                        ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
+                        : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
+                    }`}
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </aside>
             ))}

@@ -24,7 +24,6 @@ interface InteractiveScoreCanvasProps {
   conflicts: MergeConflict[];
   resolutions: Record<string, ConflictChoice>;
   selectedConflictId: string | null;
-  previewChoice: ConflictChoice | null;
   oursLabel: string;
   theirsLabel: string;
   isDark: boolean;
@@ -35,8 +34,6 @@ interface InteractiveScoreCanvasProps {
 function getBoxVisuals(
   conflict: MergeConflict,
   choice: ConflictChoice | undefined,
-  isSelected: boolean,
-  previewChoice: ConflictChoice | null,
   targetLabel: string,
   oursLabel: string,
   theirsLabel: string
@@ -83,16 +80,6 @@ function getBoxVisuals(
     badgeText = `✓ BASE · ${targetLabel}`;
   }
 
-  if (isSelected && previewChoice) {
-    const pName =
-      previewChoice === 'base'
-        ? 'BASE'
-        : previewChoice === 'ours'
-          ? oursTag
-          : theirsTag;
-    badgeText = `PREVIEW ${pName} · ${targetLabel}`;
-  }
-
   return { fill, stroke, badgeBg, badgeText };
 }
 
@@ -106,7 +93,6 @@ export function InteractiveScoreCanvas({
   conflicts,
   resolutions,
   selectedConflictId,
-  previewChoice,
   oursLabel,
   theirsLabel,
   isDark,
@@ -321,7 +307,6 @@ export function InteractiveScoreCanvas({
           }
 
           function effectiveVersionFor(conflict: MergeConflict): ConflictChoice {
-            if (conflict.id === selectedConflictId && previewChoice) return previewChoice;
             return resolutions[conflict.id] ?? 'base';
           }
 
@@ -479,8 +464,6 @@ export function InteractiveScoreCanvas({
                         const { fill, stroke, badgeBg, badgeText } = getBoxVisuals(
                           conflict,
                           choice,
-                          isSelected,
-                          previewChoice,
                           labelName,
                           oursLabel,
                           theirsLabel
@@ -550,8 +533,6 @@ export function InteractiveScoreCanvas({
                         const { fill, stroke, badgeBg, badgeText } = getBoxVisuals(
                           conflict,
                           choice,
-                          isSelected,
-                          previewChoice,
                           rangeTag,
                           oursLabel,
                           theirsLabel
