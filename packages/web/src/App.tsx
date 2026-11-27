@@ -23,6 +23,7 @@ import {
   MIN_SCORE_ZOOM,
 } from './components/InteractiveScoreCanvas.tsx';
 import { MeasureCropSvg } from './components/MeasureCropSvg.tsx';
+import { canStitchContinuousExactly } from './utils/stitching.ts';
 import type {
   ConflictChoice,
   LayoutsBundle,
@@ -114,15 +115,30 @@ export default function App() {
 
   const hasNonBaseResolutions = Object.keys(nonBaseResolutions).length > 0;
   const exactCacheKey = `${layoutMode}:${JSON.stringify(nonBaseResolutions)}`;
-  const activeExactLayout = hasNonBaseResolutions
-    ? exactLayouts[exactCacheKey] ?? null
-    : activeBundle?.base ?? null;
 
-  // Fetch exact natively re-engraved layout for the active resolution set.
-  // Because candidate options for the selected/next conflict are speculatively pre-warmed
-  // on the server while the user reads the cards, most clicks hit RAM cache in ~15ms!
+  // In Horizontal (continuous) mode, vertical-column SVG stitching composes exact native
+  // MuseScore measure strips directly in the browser in 0ms — no server re-engrave needed!
+  const isStitchedContinuous = useMemo(
+    () =>
+      layoutMode === 'continuous' &&
+      canStitchContinuousExactly(activeBundle, state?.conflicts ?? [], nonBaseResolutions),
+    [layoutMode, activeBundle, state?.conflicts, nonBaseResolutions]
+  );
+
+  const activeExactLayout = isStitchedContinuous
+    ? null
+    : hasNonBaseResolutions
+      ? exactLayouts[exactCacheKey] ?? null
+      : activeBundle?.base ?? null;
+
+  // Fetch exact natively re-engraved layout for Page mode (or fallback if continuous isn't fully stitched).
   useEffect(() => {
-    if (!state?.museScoreAvailable || !activeBundle || !hasNonBaseResolutions) {
+    if (
+      isStitchedContinuous ||
+      !state?.museScoreAvailable ||
+      !activeBundle ||
+      !hasNonBaseResolutions
+    ) {
       setPolishing(false);
       return;
     }
@@ -168,6 +184,7 @@ export default function App() {
       setPolishing(false);
     };
   }, [
+    isStitchedContinuous,
     state?.museScoreAvailable,
     activeBundle,
     hasNonBaseResolutions,
@@ -199,7 +216,14 @@ export default function App() {
   // while the user reads the cards, so clicking an option snaps to exact alignment in ~15ms!
   const selectedIsResolved = Boolean(selectedConflict && state?.resolutions[selectedConflict.id]);
   useEffect(() => {
-    if (!state?.museScoreAvailable || !activeBundle || !selectedConflict) return;
+    if (
+      isStitchedContinuous ||
+      !state?.museScoreAvailable ||
+      !activeBundle ||
+      !selectedConflict
+    ) {
+      return;
+    }
 
     const targetIds: string[] = [selectedConflict.id];
     if (selectedIsResolved && nextConflict) {
@@ -220,6 +244,7 @@ export default function App() {
 
     return () => window.clearTimeout(timer);
   }, [
+    isStitchedContinuous,
     state?.museScoreAvailable,
     activeBundle,
     selectedConflict,

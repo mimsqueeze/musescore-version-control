@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   buildContinuousScore,
   buildMeasureExcerpt,
+  enumerateCrossStaffExtraCombos,
   mergeScores,
   packMscz,
   type ConflictResolutionMap,
@@ -116,21 +117,36 @@ export async function startResolverServer(
     return out;
   }
 
-  // Pre-warm the default horizontal continuous layouts (base, ours, theirs) PLUS the candidate
-  // choices for Conflict #1 in ONE batched MuseScore 4 launch (+~160ms once on startup) so even
-  // the user's very first click hits RAM cache in ~15ms!
-  const firstConflictId = initialAnalysis.conflicts[0]?.id;
-  const startupContinuousCandidates = firstConflictId
-    ? buildPrefetchCandidates('continuous', session.resolutions, [firstConflictId])
-    : [];
+  // Pre-compute cross-staff overlap combinations (measures where >= 2 different staves have
+  // overlapping conflicts) so Horizontal Vertical-Column Stitching is 100% exact in 0ms for
+  // EVERY resolution state without calling MuseScore on click!
+  const continuousExtraCombos = enumerateCrossStaffExtraCombos(
+    initialAnalysis.conflicts,
+    initialAnalysis.measureCount,
+    12
+  );
+  const continuousExtraMscxEntries = continuousExtraCombos.map((combo) => {
+    const merged = mergeScores(
+      session.baseMscx,
+      session.oursMscx,
+      session.theirsMscx,
+      combo.resolutions
+    ).mergedMscx;
+    return {
+      key: combo.key,
+      mscx: buildContinuousScore(merged),
+    };
+  });
 
-  const continuousBundleReady = museScoreBin
+  const firstConflictId = initialAnalysis.conflicts[0]?.id;
+
+  const continuousBundleReady = museScoreBin || isWorkerConnected()
     ? preRenderLayoutsBatch(
         [
           continuousBaseMscx,
           continuousOursMscx,
           continuousTheirsMscx,
-          ...startupContinuousCandidates,
+          ...continuousExtraMscxEntries.map((e) => e.mscx),
         ],
         'high'
       ).catch(() => {})
@@ -138,7 +154,7 @@ export async function startResolverServer(
 
   let pageBundleReady: Promise<void> | null = null;
   function ensurePageBundleReady(): Promise<void> {
-    if (!museScoreBin) return Promise.resolve();
+    if (!museScoreBin && !isWorkerConnected()) return Promise.resolve();
     if (!pageBundleReady) {
       const startupPageCandidates = firstConflictId
         ? buildPrefetchCandidates('page', session.resolutions, [firstConflictId])
@@ -226,12 +242,17 @@ export async function startResolverServer(
           sendJson(res, 200, { base, ours, theirs });
         } else {
           await continuousBundleReady;
-          const [base, ours, theirs] = await Promise.all([
+          const [base, ours, theirs, ...extraLayouts] = await Promise.all([
             renderScoreWithLayout(continuousBaseMscx),
             renderScoreWithLayout(continuousOursMscx),
             renderScoreWithLayout(continuousTheirsMscx),
+            ...continuousExtraMscxEntries.map((e) => renderScoreWithLayout(e.mscx)),
           ]);
-          sendJson(res, 200, { base, ours, theirs });
+          const extras: Record<string, typeof base> = {};
+          for (let i = 0; i < continuousExtraMscxEntries.length; i++) {
+            extras[continuousExtraMscxEntries[i].key] = extraLayouts[i];
+          }
+          sendJson(res, 200, { base, ours, theirs, extras });
         }
         return;
       }

@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { Loader2, Music2 } from 'lucide-react';
 import { extractSvgInnerMarkup, tintMuseScoreSvg } from './MeasureCropSvg.tsx';
+import {
+  buildStitchedContinuousScore,
+  type StitchedContinuousScore,
+} from '../utils/stitching.ts';
 import type {
   ConflictChoice,
   HeaderTextBox,
@@ -108,28 +112,63 @@ export function InteractiveScoreCanvas({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const zoomRef = useRef(zoom);
   const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
+  const stitchedRef = useRef<StitchedContinuousScore | null>(null);
   zoomRef.current = zoom;
 
-  // Strip BarLine from optimistic 0ms measure patch layers so Base's aligned single barlines never double up
+  const isContinuous = layoutMode === 'continuous';
+
+  // Pre-extract inner SVG markup once per bundle load (0ms work on subsequent conflict clicks)
   const pageInners = useMemo(() => {
     if (!bundle) return null;
+    const continuousBySource = new Map<string, string>();
+    if (bundle.base.pages[0]) {
+      continuousBySource.set('base', extractSvgInnerMarkup(bundle.base.pages[0].svg, true, false));
+    }
+    if (bundle.ours.pages[0]) {
+      continuousBySource.set('ours', extractSvgInnerMarkup(bundle.ours.pages[0].svg, true, false));
+    }
+    if (bundle.theirs.pages[0]) {
+      continuousBySource.set(
+        'theirs',
+        extractSvgInnerMarkup(bundle.theirs.pages[0].svg, true, false)
+      );
+    }
+    if (bundle.extras) {
+      for (const [k, layout] of Object.entries(bundle.extras)) {
+        if (layout.pages[0]) {
+          continuousBySource.set(
+            `extra:${k}`,
+            extractSvgInnerMarkup(layout.pages[0].svg, true, false)
+          );
+        }
+      }
+    }
+
     return {
       base: bundle.base.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false)),
       oursText: bundle.ours.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false)),
       theirsText: bundle.theirs.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false)),
       oursMeasures: bundle.ours.pages.map((p) => extractSvgInnerMarkup(p.svg, true, true)),
       theirsMeasures: bundle.theirs.pages.map((p) => extractSvgInnerMarkup(p.svg, true, true)),
+      continuousBySource,
     };
   }, [bundle]);
+
+  // 0ms exact vertical-column stitched horizontal score (when in continuous mode & all columns covered)
+  const stitched = useMemo(() => {
+    if (!isContinuous || !bundle || exactLayout) return null;
+    return buildStitchedContinuousScore(bundle, conflicts, resolutions);
+  }, [isContinuous, bundle, exactLayout, conflicts, resolutions]);
+  stitchedRef.current = stitched;
 
   // Display exact natively re-engraved layout when ready; otherwise show Base + 0ms clean patches
   const displayLayout = exactLayout ?? bundle?.base ?? null;
   const usingExactLayout = Boolean(exactLayout);
 
   const tintedDisplayPages = useMemo(() => {
-    if (!displayLayout) return [];
+    if (!displayLayout || stitched) return [];
     return displayLayout.pages.map((p) => tintMuseScoreSvg(p.svg, ARCHIVAL_PAPER));
-  }, [displayLayout]);
+  }, [displayLayout, stitched]);
 
   // Apply cursor-anchored scroll adjustment right after zoom renders
   useEffect(() => {
@@ -201,22 +240,22 @@ export function InteractiveScoreCanvas({
     };
   }, [onZoomChange, layoutMode]);
 
-  // Smoothly scroll the horizontal ribbon to center the selected conflict when clicked in sidebar
+  // Smoothly scroll the horizontal ribbon to center the selected conflict when switching changes
   useEffect(() => {
     if (layoutMode !== 'continuous' || !bundle || !selectedConflictId) return;
     const container = scrollContainerRef.current;
     if (!container) return;
 
     const conflict = conflicts.find((c) => c.id === selectedConflictId);
-    const page0 = bundle.base.pages[0];
-    if (!conflict || !page0 || page0.viewBox.width <= 0) return;
+    const activeStitched = stitchedRef.current;
+    const measuresSource = activeStitched?.measures ?? bundle.base.measures;
+    const totalW = activeStitched?.totalWidth ?? bundle.base.pages[0]?.viewBox.width ?? 0;
+    if (!conflict || totalW <= 0) return;
 
     let targetCenterX = 0;
     if (conflict.kind === 'measure' && conflict.measureIndex !== undefined) {
-      const startBox = bundle.base.measures.find(
-        (m) => m.measureIndex === conflict.measureIndex
-      );
-      const endBox = bundle.base.measures.find(
+      const startBox = measuresSource.find((m) => m.measureIndex === conflict.measureIndex);
+      const endBox = measuresSource.find(
         (m) => m.measureIndex === (conflict.endMeasureIndex ?? conflict.measureIndex)
       );
       if (startBox && endBox) {
@@ -227,7 +266,7 @@ export function InteractiveScoreCanvas({
       if (hBox) targetCenterX = hBox.x + hBox.width / 2;
     }
 
-    const ratio = targetCenterX / page0.viewBox.width;
+    const ratio = targetCenterX / totalW;
     const scrollTarget = Math.max(
       0,
       ratio * container.scrollWidth - container.clientWidth * 0.42
@@ -236,8 +275,6 @@ export function InteractiveScoreCanvas({
   }, [selectedConflictId, layoutMode, bundle, conflicts]);
 
   const staffIndexById = new Map(staves.map((s, idx) => [s.id, idx]));
-
-  const isContinuous = layoutMode === 'continuous';
 
   return (
     <div
@@ -270,7 +307,7 @@ export function InteractiveScoreCanvas({
       ) : (
         (() => {
           const activeMeasureMap = new Map(
-            displayLayout.measures.map((m) => [m.measureIndex, m])
+            (stitched ? stitched.measures : displayLayout.measures).map((m) => [m.measureIndex, m])
           );
           const activeHeaderMap = new Map(
             displayLayout.headerTexts.map((h) => [h.style, h])
@@ -355,7 +392,10 @@ export function InteractiveScoreCanvas({
               )}
 
               {displayLayout.pages.map((page, pageIdx) => {
-                const vb = page.viewBox;
+                const useStitched = Boolean(stitched && pageIdx === 0);
+                const vb = useStitched
+                  ? { x: 0, y: 0, width: stitched!.totalWidth, height: stitched!.totalHeight }
+                  : page.viewBox;
                 // Scale cleanly by zoom; taller base height for 4+ staves so every staff stays crisp
                 const baseContinuousHeight = Math.max(460, 220 + staves.length * 125);
                 const continuousHeightPx = Math.round(baseContinuousHeight * zoom);
@@ -364,6 +404,14 @@ export function InteractiveScoreCanvas({
                   Math.round((vb.width / Math.max(1, vb.height)) * continuousHeightPx)
                 );
                 const pageWidthPx = Math.round(920 * zoom);
+
+                const firstStripHeaderVer: ConflictChoice =
+                  stitched?.firstStripSourceKey === 'ours'
+                    ? 'ours'
+                    : stitched?.firstStripSourceKey === 'theirs'
+                      ? 'theirs'
+                      : 'base';
+                const topStaffTopY = stitched?.measures[0]?.staffBands[0]?.top ?? 1800;
 
                 return (
                   <div
@@ -382,26 +430,107 @@ export function InteractiveScoreCanvas({
                         : { width: `${pageWidthPx}px`, maxWidth: 'none' }),
                     }}
                   >
-                    {/* Tinted MuseScore Engraved SVG (exact merged score once ready, or Base while patching) */}
-                    <div
-                      className={
-                        isContinuous
-                          ? 'h-full w-full select-none [&>svg]:h-full [&>svg]:w-full'
-                          : 'score-svg-full select-none'
-                      }
-                      dangerouslySetInnerHTML={{
-                        __html: tintedDisplayPages[pageIdx] ?? page.svg,
-                      }}
-                    />
+                    {/* Base Sheet Music Layer:
+                        - Stitched Horizontal Mode: 0ms exact native vertical-column strips edge-to-edge
+                        - Page Mode / Exact Fallback: tinted full-page MuseScore SVG */}
+                    {useStitched ? (
+                      <svg
+                        viewBox={`0 0 ${vb.width} ${vb.height}`}
+                        className="h-full w-full select-none"
+                        preserveAspectRatio="xMidYMid meet"
+                      >
+                        <rect
+                          x={0}
+                          y={0}
+                          width={vb.width}
+                          height={vb.height}
+                          fill={ARCHIVAL_PAPER}
+                        />
+                        {stitched!.runs.map((run, rIdx) => {
+                          // Add 1.5 SVG-unit (~0.03px) right bleed on non-final runs to prevent
+                          // subpixel anti-aliasing hairline gaps across the 5 horizontal staff lines
+                          const bleed = rIdx < stitched!.runs.length - 1 ? 1.5 : 0;
+                          const renderW = run.width + bleed;
+                          return (
+                            <svg
+                              key={run.key}
+                              x={run.dstX}
+                              y={run.yOffset}
+                              width={renderW}
+                              height={vb.height}
+                              viewBox={`${run.srcX} 0 ${renderW} ${vb.height}`}
+                              dangerouslySetInnerHTML={{
+                                __html: pageInners.continuousBySource.get(run.sourceKey) ?? '',
+                              }}
+                            />
+                          );
+                        })}
+                        {/* Header text conflicts (Title/Composer) sit above top staff on strip 0 */}
+                        {textConflicts.map((conflict) => {
+                          const activeVer = effectiveVersionFor(conflict);
+                          if (activeVer === firstStripHeaderVer) return null;
 
-                    {/* Optimistic 0ms Patches (only while awaiting exact native re-engrave) + Clickable Overlays */}
+                          const stripBox = headerMaps[firstStripHeaderVer].get(conflict.textStyle!);
+                          const srcBox = headerMaps[activeVer].get(conflict.textStyle!);
+                          if (!stripBox || !srcBox) return null;
+
+                          const bandTop = Math.max(0, Math.min(stripBox.y, srcBox.y) - 100);
+                          const bandBottom = Math.min(
+                            topStaffTopY - 460,
+                            Math.max(stripBox.y + stripBox.height, srcBox.y + srcBox.height) + 100
+                          );
+                          const bandHeight = Math.max(40, bandBottom - bandTop);
+                          const bandX = Math.max(0, Math.min(stripBox.x, srcBox.x) - 180);
+                          const bandRight = Math.min(
+                            vb.width,
+                            Math.max(stripBox.x + stripBox.width, srcBox.x + srcBox.width) + 380
+                          );
+                          const bandW = Math.max(100, bandRight - bandX);
+                          const srcInner = pageInners.continuousBySource.get(activeVer) ?? '';
+
+                          return (
+                            <g key={`stitched-text-${conflict.id}`}>
+                              <rect
+                                x={bandX}
+                                y={bandTop}
+                                width={bandW}
+                                height={bandHeight}
+                                fill={ARCHIVAL_PAPER}
+                              />
+                              <svg
+                                x={bandX}
+                                y={bandTop}
+                                width={bandW}
+                                height={bandHeight}
+                                viewBox={`${bandX} ${bandTop} ${bandW} ${bandHeight}`}
+                                dangerouslySetInnerHTML={{ __html: srcInner }}
+                              />
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    ) : (
+                      <div
+                        className={
+                          isContinuous
+                            ? 'h-full w-full select-none [&>svg]:h-full [&>svg]:w-full'
+                            : 'score-svg-full select-none'
+                        }
+                        dangerouslySetInnerHTML={{
+                          __html: tintedDisplayPages[pageIdx] ?? page.svg,
+                        }}
+                      />
+                    )}
+
+                    {/* Optimistic Patches (Page mode while awaiting exact re-engrave) + Clickable Overlays */}
                     <svg
                       viewBox={`${vb.x} ${vb.y} ${vb.width} ${vb.height}`}
                       className="pointer-events-none absolute inset-0 h-full w-full"
                       preserveAspectRatio="xMidYMid meet"
                     >
-                      {/* 1. Optimistic 0ms Patched Header Texts (skipped once exactLayout is ready) */}
-                      {!usingExactLayout &&
+                      {/* 1. Optimistic 0ms Patched Header Texts (skipped in stitched or exact mode) */}
+                      {!useStitched &&
+                        !usingExactLayout &&
                         textConflicts.map((conflict) => {
                           const activeVer = effectiveVersionFor(conflict);
                           if (activeVer === 'base') return null;
@@ -446,8 +575,9 @@ export function InteractiveScoreCanvas({
                           );
                         })}
 
-                      {/* 2. Optimistic 0ms Patched Measures with BarLines stripped (skipped once exactLayout is ready) */}
-                      {!usingExactLayout &&
+                      {/* 2. Optimistic 0ms Patched Measures (skipped in stitched or exact mode) */}
+                      {!useStitched &&
+                        !usingExactLayout &&
                         measureConflicts.map((conflict) => {
                           const activeVer = effectiveVersionFor(conflict);
                           if (activeVer === 'base') return null;

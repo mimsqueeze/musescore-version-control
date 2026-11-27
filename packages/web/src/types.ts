@@ -75,6 +75,8 @@ export interface LayoutsBundle {
   base: RenderedScoreLayout;
   ours: RenderedScoreLayout;
   theirs: RenderedScoreLayout;
+  /** Pre-rendered cross-staff overlap layouts for 0ms exact horizontal vertical-column stitching */
+  extras?: Record<string, RenderedScoreLayout>;
 }
 
 export interface MergeSessionState {

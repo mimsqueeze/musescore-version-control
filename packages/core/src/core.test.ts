@@ -3,9 +3,12 @@ import { strToU8, zipSync } from 'fflate';
 import {
   buildMeasureExcerpt,
   diffScores,
+  enumerateCrossStaffExtraCombos,
   formatXml,
+  getColumnConflicts,
   mergeScores,
   packMscz,
+  resolveColumnSource,
   unpackScore,
 } from './index.js';
 
@@ -332,5 +335,31 @@ describe('musescore-vcs core', () => {
     expect(resolved.status).toBe('clean');
     expect(resolved.mergedMscx).toContain('<pitch>67</pitch>');
     expect(resolved.mergedMscx).toContain('<pitch>72</pitch>');
+  });
+
+  it('enumerates minimal cross-staff overlap combos for 0ms horizontal column stitching', () => {
+    const base = makeScore({
+      violinMeasures: [measure(quarterNote(60, 14), true), measure(quarterNote(60, 14))],
+      celloMeasures: [measure(wholeRest, true), measure(wholeRest)],
+    });
+    const ours = makeScore({
+      violinMeasures: [measure(quarterNote(62, 16), true), measure(quarterNote(64, 18))],
+      celloMeasures: [measure(wholeRest, true), measure(quarterNote(48, 14))],
+    });
+    const theirs = makeScore({
+      violinMeasures: [measure(quarterNote(65, 13), true), measure(quarterNote(67, 15))],
+      celloMeasures: [measure(wholeRest, true), measure(wholeRest)],
+    });
+
+    const merged = mergeScores(base, ours, theirs);
+    // Measure 0 only has staff-1 (no overlap); Measure 1 has staff-1 (3-way) + staff-2 (ours-only)
+    const extras = enumerateCrossStaffExtraCombos(merged.conflicts, 2);
+    expect(extras).toHaveLength(3);
+
+    const col1 = getColumnConflicts(merged.conflicts, 1);
+    expect(resolveColumnSource(col1, { 'staff-1:m-1-2': 'base', 'staff-2:m-2': 'base' }).source).toBe('base');
+    expect(resolveColumnSource(col1, { 'staff-1:m-1-2': 'ours', 'staff-2:m-2': 'ours' }).source).toBe('ours');
+    expect(resolveColumnSource(col1, { 'staff-1:m-1-2': 'theirs', 'staff-2:m-2': 'base' }).source).toBe('theirs');
+    expect(resolveColumnSource(col1, { 'staff-1:m-1-2': 'theirs', 'staff-2:m-2': 'ours' }).source).toBe('extra');
   });
 });
