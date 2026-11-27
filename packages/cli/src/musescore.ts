@@ -79,12 +79,58 @@ const layoutCache = new Map<string, RenderedScoreLayout>();
 const inFlightSvgs = new Map<string, Promise<string>>();
 const inFlightLayouts = new Map<string, Promise<RenderedScoreLayout>>();
 
-// Serialize MuseScore CLI spawns so concurrent processes never contend on Windows Qt locks
-let msQueue: Promise<unknown> = Promise.resolve();
-function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
-  const next = msQueue.then(fn, fn);
-  msQueue = next.catch(() => {});
-  return next;
+// Two-lane priority serializer for MuseScore CLI spawns:
+// - 'high' (live user clicks / initial bundle) always runs before 'low' (speculative prefetch).
+// - Only the latest queued 'low' prefetch is kept so stale background batches never pile up.
+type QueuePriority = 'high' | 'low';
+
+interface QueueItem {
+  fn: () => Promise<void>;
+  resolve: () => void;
+  reject: (err: unknown) => void;
+}
+
+const highQueue: QueueItem[] = [];
+let pendingLow: QueueItem | null = null;
+let queueRunning = false;
+
+function pumpQueue(): void {
+  if (queueRunning) return;
+  const next = highQueue.shift() ?? (pendingLow ? (() => { const p = pendingLow; pendingLow = null; return p; })() : null);
+  if (!next) return;
+
+  queueRunning = true;
+  next
+    .fn()
+    .then(
+      () => next.resolve(),
+      (err) => next.reject(err)
+    )
+    .finally(() => {
+      queueRunning = false;
+      pumpQueue();
+    });
+}
+
+function runSerialized(fn: () => Promise<void>, priority: QueuePriority = 'high'): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const item: QueueItem = { fn, resolve, reject };
+    if (priority === 'high') {
+      highQueue.push(item);
+    } else {
+      if (pendingLow) {
+        // Supersede older not-yet-started prefetch cleanly
+        pendingLow.resolve();
+      }
+      pendingLow = item;
+    }
+    pumpQueue();
+  });
+}
+
+export function isLayoutCached(mscx: string): boolean {
+  const hash = hashMscx(mscx);
+  return layoutCache.has(hash) || inFlightLayouts.has(hash);
 }
 
 function hashMscx(mscx: string): string {
@@ -355,12 +401,12 @@ export async function preRenderExcerptsBatch(mscxList: string[]): Promise<void> 
 
     const jobPath = path.join(tmpDir, 'job.json');
     await fs.writeFile(jobPath, JSON.stringify(jobs), 'utf8');
-    await runSerialized(() =>
-      execFileAsync(binary, ['-T', '8', '-j', jobPath], {
+    await runSerialized(async () => {
+      await execFileAsync(binary, ['-T', '8', '-j', jobPath], {
         timeout: 60000,
         windowsHide: true,
-      })
-    );
+      });
+    }, 'high');
 
     const files = await fs.readdir(tmpDir);
     for (let i = 0; i < uniquePending.length; i++) {
@@ -389,78 +435,92 @@ export async function preRenderExcerptsBatch(mscxList: string[]): Promise<void> 
 
 /**
  * Renders a batch of full-score layouts (multi-page SVGs + `.mpos` coordinates) in a SINGLE
- * MuseScore 4 process launch (`MuseScore4.exe -j job.json`). Used for speculative
- * background pre-rendering when a user clicks a conflict so Accept/Preview is a ~5ms cache hit!
+ * MuseScore 4 process launch (`MuseScore4.exe -j job.json`). Used both for initial startup
+ * bundles ('high' priority) and speculative background prefetching ('low' priority) while the
+ * user reads conflict cards, turning clicks into ~15ms RAM cache hits.
  */
-export async function preRenderLayoutsBatch(mscxList: string[]): Promise<void> {
+export async function preRenderLayoutsBatch(
+  mscxList: string[],
+  priority: QueuePriority = 'high'
+): Promise<void> {
   const binary = await findMuseScoreBinary();
   if (!binary) return;
 
-  const uniquePending: Array<{
-    hash: string;
-    mscx: string;
-    resolve: (l: RenderedScoreLayout) => void;
-    reject: (e: unknown) => void;
-  }> = [];
+  // Quick pre-filter before even touching the queue
+  const deduped: Array<{ hash: string; mscx: string }> = [];
   const seen = new Set<string>();
-
   for (const mscx of mscxList) {
     const hash = hashMscx(mscx);
     if (layoutCache.has(hash) || inFlightLayouts.has(hash) || seen.has(hash)) continue;
     seen.add(hash);
-
-    let resFn!: (l: RenderedScoreLayout) => void;
-    let rejFn!: (e: unknown) => void;
-    const promise = new Promise<RenderedScoreLayout>((res, rej) => {
-      resFn = res;
-      rejFn = rej;
-    });
-    inFlightLayouts.set(hash, promise);
-    uniquePending.push({ hash, mscx, resolve: resFn, reject: rejFn });
+    deduped.push({ hash, mscx });
   }
+  if (deduped.length === 0) return;
 
-  if (uniquePending.length === 0) return;
+  await runSerialized(async () => {
+    const uniquePending: Array<{
+      hash: string;
+      mscx: string;
+      resolve: (l: RenderedScoreLayout) => void;
+      reject: (e: unknown) => void;
+    }> = [];
 
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'msvcs-layoutbatch-'));
-  try {
-    const jobs: Array<{ in: string; out: string[] }> = [];
-    for (let i = 0; i < uniquePending.length; i++) {
-      const inPath = path.join(tmpDir, `score_${i}.mscx`);
-      const svgOut = path.join(tmpDir, `page_${i}.svg`);
-      const mposOut = path.join(tmpDir, `pos_${i}.mpos`);
-      await fs.writeFile(inPath, uniquePending[i].mscx, 'utf8');
-      jobs.push({ in: inPath, out: [svgOut, mposOut] });
+    for (const entry of deduped) {
+      if (layoutCache.has(entry.hash) || inFlightLayouts.has(entry.hash)) continue;
+      let resFn!: (l: RenderedScoreLayout) => void;
+      let rejFn!: (e: unknown) => void;
+      const promise = new Promise<RenderedScoreLayout>((res, rej) => {
+        resFn = res;
+        rejFn = rej;
+      });
+      // Prevent unhandled rejection noise if nobody awaits a speculative prefetch that fails
+      promise.catch(() => {});
+      inFlightLayouts.set(entry.hash, promise);
+      uniquePending.push({ ...entry, resolve: resFn, reject: rejFn });
     }
 
-    const jobPath = path.join(tmpDir, 'job.json');
-    await fs.writeFile(jobPath, JSON.stringify(jobs), 'utf8');
-    await runSerialized(() =>
-      execFileAsync(binary, ['-j', jobPath], {
+    if (uniquePending.length === 0) return;
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'msvcs-layoutbatch-'));
+    try {
+      const jobs: Array<{ in: string; out: string[] }> = [];
+      for (let i = 0; i < uniquePending.length; i++) {
+        const inPath = path.join(tmpDir, `score_${i}.mscx`);
+        const svgOut = path.join(tmpDir, `page_${i}.svg`);
+        const mposOut = path.join(tmpDir, `pos_${i}.mpos`);
+        await fs.writeFile(inPath, uniquePending[i].mscx, 'utf8');
+        jobs.push({ in: inPath, out: [svgOut, mposOut] });
+      }
+
+      const jobPath = path.join(tmpDir, 'job.json');
+      await fs.writeFile(jobPath, JSON.stringify(jobs), 'utf8');
+      await execFileAsync(binary, ['-j', jobPath], {
         timeout: 60000,
         windowsHide: true,
-      })
-    );
+      });
 
-    for (let i = 0; i < uniquePending.length; i++) {
-      const item = uniquePending[i];
-      const layout = await buildLayoutFromDir(
-        item.mscx,
-        tmpDir,
-        `page_${i}`,
-        path.join(tmpDir, `pos_${i}.mpos`)
-      );
-      layoutCache.set(item.hash, layout);
-      item.resolve(layout);
-      inFlightLayouts.delete(item.hash);
+      for (let i = 0; i < uniquePending.length; i++) {
+        const item = uniquePending[i];
+        const layout = await buildLayoutFromDir(
+          item.mscx,
+          tmpDir,
+          `page_${i}`,
+          path.join(tmpDir, `pos_${i}.mpos`)
+        );
+        layoutCache.set(item.hash, layout);
+        item.resolve(layout);
+        inFlightLayouts.delete(item.hash);
+      }
+    } catch (err) {
+      for (const item of uniquePending) {
+        inFlightLayouts.delete(item.hash);
+        item.reject(err);
+      }
+      if (priority === 'high') throw err;
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
-  } catch (err) {
-    for (const item of uniquePending) {
-      inFlightLayouts.delete(item.hash);
-      item.reject(err);
-    }
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-  }
+  }, priority);
 }
 
 export async function renderMscxToSvg(mscx: string): Promise<string> {
@@ -499,7 +559,9 @@ export async function renderScoreWithLayout(mscx: string): Promise<RenderedScore
     );
   }
 
-  await preRenderLayoutsBatch([mscx]);
+  await preRenderLayoutsBatch([mscx], 'high');
+  const inFlight = inFlightLayouts.get(hash);
+  if (inFlight) return inFlight;
   const result = layoutCache.get(hash);
   if (!result) throw new Error('Failed to render score layout.');
   return result;

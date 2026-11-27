@@ -118,9 +118,9 @@ export default function App() {
     ? exactLayouts[exactCacheKey] ?? null
     : activeBundle?.base ?? null;
 
-  // Debounced background native MuseScore re-engraving:
-  // User sees 0ms instant clean patch immediately, and ~1s after pausing clicks,
-  // 100% genuine MuseScore 4 engraving (exact barlines, hairpins, slurs & spacing) swaps in!
+  // Fetch exact natively re-engraved layout for the active resolution set.
+  // Because candidate options for the selected/next conflict are speculatively pre-warmed
+  // on the server while the user reads the cards, most clicks hit RAM cache in ~15ms!
   useEffect(() => {
     if (!state?.museScoreAvailable || !activeBundle || !hasNonBaseResolutions) {
       setPolishing(false);
@@ -132,8 +132,14 @@ export default function App() {
     }
 
     const controller = new AbortController();
+    let spinnerTimer: number | null = null;
+
     const timer = window.setTimeout(() => {
-      setPolishing(true);
+      // Only show the subtle "Aligning..." toast if rendering actually takes >220ms (cold miss)
+      spinnerTimer = window.setTimeout(() => {
+        if (!controller.signal.aborted) setPolishing(true);
+      }, 220);
+
       const params = new URLSearchParams({
         version: 'merged',
         mode: layoutMode,
@@ -145,16 +151,19 @@ export default function App() {
           return (await r.json()) as RenderedScoreLayout;
         })
         .then((layout) => {
+          if (spinnerTimer !== null) window.clearTimeout(spinnerTimer);
           setExactLayouts((prev) => ({ ...prev, [exactCacheKey]: layout }));
           setPolishing(false);
         })
         .catch(() => {
+          if (spinnerTimer !== null) window.clearTimeout(spinnerTimer);
           if (!controller.signal.aborted) setPolishing(false);
         });
-    }, 450);
+    }, 60);
 
     return () => {
       window.clearTimeout(timer);
+      if (spinnerTimer !== null) window.clearTimeout(spinnerTimer);
       controller.abort();
       setPolishing(false);
     };
@@ -184,6 +193,41 @@ export default function App() {
     state && currentIndex >= 0 && currentIndex < state.conflicts.length - 1
       ? state.conflicts[currentIndex + 1]
       : null;
+
+  // Speculatively pre-render candidate exact engravings for the active conflict
+  // (plus the next conflict once the active one is resolved) in one batched MuseScore run
+  // while the user reads the cards, so clicking an option snaps to exact alignment in ~15ms!
+  const selectedIsResolved = Boolean(selectedConflict && state?.resolutions[selectedConflict.id]);
+  useEffect(() => {
+    if (!state?.museScoreAvailable || !activeBundle || !selectedConflict) return;
+
+    const targetIds: string[] = [selectedConflict.id];
+    if (selectedIsResolved && nextConflict) {
+      targetIds.push(nextConflict.id);
+    }
+
+    const timer = window.setTimeout(() => {
+      fetch('/api/prefetch-layouts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: layoutMode,
+          resolutions: nonBaseResolutions,
+          conflictIds: targetIds,
+        }),
+      }).catch(() => {});
+    }, 120);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    state?.museScoreAvailable,
+    activeBundle,
+    selectedConflict,
+    selectedIsResolved,
+    nextConflict,
+    layoutMode,
+    nonBaseResolutions,
+  ]);
 
   const resolvedCount = useMemo(() => {
     if (!state) return 0;
