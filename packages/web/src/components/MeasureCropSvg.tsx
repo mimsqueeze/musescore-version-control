@@ -92,16 +92,26 @@ export function MeasureCropSvg({
         pageInnerCache.set(pageNum, inner);
       }
 
-      const band = group[0].staffBands[staffIndex] ?? group[0].staffBands[0];
+      const bands = group[0].staffBands;
+      const band = bands[staffIndex] ?? bands[0];
+      const prevBand = staffIndex > 0 ? bands[staffIndex - 1] : undefined;
+      const nextBand = staffIndex < bands.length - 1 ? bands[staffIndex + 1] : undefined;
+
+      const gapAbove = prevBand ? band.top - prevBand.bottom : 9999;
+      const gapBelow = nextBand ? nextBand.top - band.bottom : 9999;
+
+      // Generous bottom margin so dynamics (mp, mf, f, ff) & low ledger lines never clip
+      const padX = group.length > 1 ? 85 : 110;
+      const padTop = Math.min(270, Math.round(gapAbove * 0.4));
+      const padBottom = Math.min(480, Math.round(gapBelow * 0.54));
+
       const minX = Math.min(...group.map((g) => g.x));
       const maxX = Math.max(...group.map((g) => g.x + g.width));
 
-      const padX = group.length > 1 ? 85 : 110;
-      const padY = 230;
       const vx = Math.max(page.viewBox.x, minX - padX);
-      const vy = Math.max(page.viewBox.y, band.top - padY);
+      const vy = Math.max(page.viewBox.y, band.top - padTop);
       const vw = maxX - minX + padX * 2;
-      const vh = band.bottom - band.top + padY * 2;
+      const vh = band.bottom - band.top + padTop + padBottom;
 
       result.push({
         key: `${pageNum}-${group[0].measureIndex}-${group[group.length - 1].measureIndex}`,
@@ -134,7 +144,7 @@ export function MeasureCropSvg({
         <svg
           key={row.key}
           viewBox={row.viewBox}
-          className="block h-auto max-h-[130px] w-full"
+          className="block h-auto max-h-[156px] w-full"
           preserveAspectRatio="xMidYMid meet"
           dangerouslySetInnerHTML={{ __html: row.inner }}
         />

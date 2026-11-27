@@ -284,15 +284,24 @@ export function InteractiveScoreCanvas({
             const mBox = measureMaps[version].get(measureIndex);
             if (!mBox) return null;
             const sIdx = staffIndexById.get(staffId) ?? 0;
-            const band = mBox.staffBands[sIdx] ?? mBox.staffBands[0];
-            const padY = 175;
+            const bands = mBox.staffBands;
+            const band = bands[sIdx] ?? bands[0];
+            const prevBand = sIdx > 0 ? bands[sIdx - 1] : undefined;
+            const nextBand = sIdx < bands.length - 1 ? bands[sIdx + 1] : undefined;
+
+            const gapAbove = prevBand ? band.top - prevBand.bottom : 9999;
+            const gapBelow = nextBand ? nextBand.top - band.bottom : 9999;
+
+            // Asymmetric vertical padding: extra room below staff for dynamics (mp, mf, f, ff)
+            const padTop = Math.min(230, Math.round(gapAbove * 0.32));
+            const padBottom = Math.min(460, Math.round(gapBelow * 0.5));
             return {
               page: mBox.page,
               systemY: mBox.y,
               x: mBox.x,
-              y: band.top - padY,
+              y: band.top - padTop,
               width: mBox.width,
-              height: band.bottom - band.top + padY * 2,
+              height: band.bottom - band.top + padTop + padBottom,
               staffTop: band.top,
               staffBottom: band.bottom,
             };
