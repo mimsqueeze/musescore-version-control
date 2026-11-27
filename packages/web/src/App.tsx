@@ -336,7 +336,11 @@ export default function App() {
     };
   }
 
-  function renderOptionCard(opt: ConflictChoice, conflict: MergeConflict) {
+  function renderOptionCard(
+    opt: ConflictChoice,
+    conflict: MergeConflict,
+    shortcutNumber: number
+  ) {
     const meta = optionMeta(opt, conflict);
     const isChosen = currentChoice === opt;
     return (
@@ -349,7 +353,22 @@ export default function App() {
         }`}
       >
         <div className="mb-2 flex w-full items-center justify-between gap-2">
-          <span className={`text-xs font-semibold ${meta.accentText}`}>{meta.label}</span>
+          <div className="flex items-center gap-2">
+            <kbd
+              className={`inline-flex h-5 min-w-5 items-center justify-center rounded border px-1 font-mono text-[10px] font-semibold ${
+                isChosen
+                  ? isDark
+                    ? 'border-stone-500 bg-stone-800 text-stone-100'
+                    : 'border-stone-400 bg-white text-stone-900'
+                  : isDark
+                    ? 'border-stone-700 bg-stone-900 text-stone-400'
+                    : 'border-stone-300 bg-stone-100 text-stone-500'
+              }`}
+            >
+              {shortcutNumber}
+            </kbd>
+            <span className={`text-xs font-semibold ${meta.accentText}`}>{meta.label}</span>
+          </div>
           <span
             className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
               isChosen
@@ -502,6 +521,19 @@ export default function App() {
             Reset
           </button>
 
+          {!selectedConflict && state.conflicts.length > 0 && (
+            <button
+              onClick={() => selectConflict(state.conflicts[0].id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                isDark
+                  ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500'
+                  : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-50'
+              }`}
+            >
+              Review ({resolvedCount}/{state.conflicts.length})
+            </button>
+          )}
+
           <button
             disabled={!allResolved || saving}
             onClick={finalizeMerge}
@@ -516,7 +548,11 @@ export default function App() {
             }`}
           >
             <FileMusic className="h-3.5 w-3.5" />
-            {saving ? 'Exporting...' : 'Export .mscz'}
+            {saving
+              ? 'Exporting...'
+              : allResolved
+                ? 'Export .mscz'
+                : `Export (${resolvedCount}/${state.conflicts.length})`}
           </button>
         </div>
       </header>
@@ -545,145 +581,141 @@ export default function App() {
         </div>
       )}
 
-      {/* Main Split Workspace */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left Review Sidebar */}
-        <aside
-          className={`flex w-60 shrink-0 flex-col border-r ${
-            isDark
-              ? 'border-stone-800 bg-[#1b1a17]'
-              : 'border-stone-300/75 bg-[#faf8f3]'
-          }`}
-        >
-          <div
-            className={`border-b p-4 ${
-              isDark ? 'border-stone-800' : 'border-stone-200/90'
+      {/* Main Workspace:
+          - Horizontal mode: full-width score on top + conflict dock along bottom
+          - Page mode: conflict menu on the LEFT + centered pages on the right */}
+      <div
+        className={`flex min-h-0 flex-1 overflow-hidden ${
+          isHorizontal ? 'flex-col' : 'flex-row'
+        }`}
+      >
+        {/* Page Mode: Conflict Resolution Menu on the LEFT */}
+        {!isHorizontal && selectedConflict && (
+          <aside
+            className={`flex w-[400px] shrink-0 flex-col border-r ${
+              isDark
+                ? 'border-stone-800 bg-[#1e1d1a]'
+                : 'border-stone-300/75 bg-[#fcfbf7]'
             }`}
           >
-            <div className="flex items-center justify-between text-xs font-semibold">
-              <span>Changes</span>
-              <span
-                className={`font-mono text-[11px] font-medium ${
-                  isDark ? 'text-stone-400' : 'text-stone-500'
-                }`}
-              >
-                {resolvedCount}/{state.conflicts.length}
-              </span>
-            </div>
             <div
-              className={`mt-2 h-1.5 w-full overflow-hidden rounded-full ${
-                isDark ? 'bg-stone-800' : 'bg-stone-200'
+              className={`flex items-start justify-between border-b p-4 ${
+                isDark ? 'border-stone-800' : 'border-stone-200/90'
               }`}
             >
-              <div
-                className="h-full bg-emerald-500 transition-all duration-300"
-                style={{
-                  width: `${
-                    state.conflicts.length === 0
-                      ? 100
-                      : (resolvedCount / state.conflicts.length) * 100
-                  }%`,
-                }}
-              />
-            </div>
-          </div>
-
-          <div className="flex-1 space-y-1.5 overflow-y-auto p-3">
-            {state.conflicts.map((conflict) => {
-              const choice = state.resolutions[conflict.id];
-              const isSelected = selectedConflict?.id === conflict.id;
-
-              const typeBadge =
-                conflict.changeType === 'conflict'
-                  ? {
-                      text: '3-Way',
-                      cls: isDark
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                        : 'bg-amber-100 text-amber-900 border-amber-200',
-                    }
-                  : conflict.changeType === 'ours-only'
-                    ? {
-                        text: state.oursLabel,
-                        cls: isDark
-                          ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30'
-                          : 'bg-indigo-50 text-indigo-800 border-indigo-200',
-                      }
-                    : conflict.changeType === 'theirs-only'
-                      ? {
-                          text: state.theirsLabel,
-                          cls: isDark
-                            ? 'bg-teal-500/20 text-teal-300 border-teal-500/30'
-                            : 'bg-teal-50 text-teal-800 border-teal-200',
-                        }
-                      : {
-                          text: 'Same',
-                          cls: isDark
-                            ? 'bg-purple-500/20 text-purple-300 border-purple-500/30'
-                            : 'bg-purple-50 text-purple-800 border-purple-200',
-                        };
-
-              const resolvedLabel =
-                choice === 'ours'
-                  ? state.oursLabel
-                  : choice === 'theirs'
-                    ? state.theirsLabel
-                    : 'Base';
-
-              return (
-                <button
-                  key={conflict.id}
-                  onClick={() => selectConflict(conflict.id)}
-                  className={`w-full rounded-lg border px-3 py-2.5 text-left transition ${
-                    isSelected
-                      ? isDark
-                        ? 'border-stone-500 bg-stone-800/90'
-                        : 'border-stone-900/70 bg-white shadow-2xs'
-                      : isDark
-                        ? 'border-stone-800/90 bg-stone-900/50 hover:border-stone-700'
-                        : 'border-stone-200/80 bg-[#fcfbf7] hover:border-stone-300 hover:bg-white'
+              <div>
+                <h3 className="font-serif text-base font-semibold">
+                  {formatConflictLabel(selectedConflict)}
+                </h3>
+                <p
+                  className={`mt-0.5 text-[11px] ${
+                    isDark ? 'text-stone-400' : 'text-stone-500'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold">
-                      {formatConflictLabel(conflict)}
-                    </span>
-                    {choice ? (
-                      <span
-                        className={`inline-flex shrink-0 items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
-                          choice === 'ours'
-                            ? isDark
-                              ? 'border-indigo-500/30 bg-indigo-500/20 text-indigo-200'
-                              : 'border-indigo-200 bg-indigo-50 text-indigo-800'
-                            : choice === 'theirs'
-                              ? isDark
-                                ? 'border-teal-500/30 bg-teal-500/20 text-teal-200'
-                                : 'border-teal-200 bg-teal-50 text-teal-800'
-                              : isDark
-                                ? 'border-stone-600 bg-stone-700 text-stone-200'
-                                : 'border-stone-300 bg-stone-100 text-stone-700'
-                        }`}
-                      >
-                        <Check className="h-2.5 w-2.5" />
-                        {resolvedLabel}
-                      </span>
-                    ) : (
-                      <span
-                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${typeBadge.cls}`}
-                      >
-                        {typeBadge.text}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
+                  {selectedConflict.description}
+                </p>
+              </div>
+              <button
+                onClick={() => selectConflict(null)}
+                className={`rounded-md p-1 transition ${
+                  isDark
+                    ? 'text-stone-400 hover:bg-stone-800 hover:text-white'
+                    : 'text-stone-400 hover:bg-stone-100 hover:text-stone-800'
+                }`}
+                title="Close panel"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-        {/* Center + Adaptive Inspector Container */}
-        <div className={`flex min-h-0 min-w-0 flex-1 ${isHorizontal ? 'flex-col' : 'flex-row'}`}>
-          {/* Score Viewport: non-scrolling toolbar + full-height scroll box so horizontal scrollbar borders the bottom dock */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
+              {selectedConflict.warnings.length > 0 && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-400/50 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <div>{selectedConflict.warnings.join(' ')}</div>
+                </div>
+              )}
+
+              {getAvailableOptions(selectedConflict).map((opt, idx) =>
+                renderOptionCard(opt, selectedConflict, idx + 1)
+              )}
+            </div>
+
+            {/* Bounded Previous / Next Footer + Keyboard Hint */}
+            <div
+              className={`shrink-0 space-y-2 border-t px-4 py-2.5 ${
+                isDark
+                  ? 'border-stone-800 bg-[#1a1916]'
+                  : 'border-stone-200/90 bg-[#f6f3eb]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={!prevConflict}
+                  onClick={() => prevConflict && selectConflict(prevConflict.id)}
+                  title={
+                    prevConflict
+                      ? `Previous: ${formatConflictLabel(prevConflict)} (←)`
+                      : 'First change'
+                  }
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                    isDark
+                      ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
+                      : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
+                  }`}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  Prev
+                </button>
+
+                <span
+                  className={`font-mono text-[11px] ${
+                    isDark ? 'text-stone-400' : 'text-stone-500'
+                  }`}
+                >
+                  {currentIndex + 1} / {state.conflicts.length}
+                </span>
+
+                <button
+                  type="button"
+                  disabled={!nextConflict}
+                  onClick={() => nextConflict && selectConflict(nextConflict.id)}
+                  title={
+                    nextConflict
+                      ? `Next: ${formatConflictLabel(nextConflict)} (→)`
+                      : 'Last change'
+                  }
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                    isDark
+                      ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
+                      : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
+                  }`}
+                >
+                  Next
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <div
+                className={`flex items-center justify-center gap-3 text-[10px] ${
+                  isDark ? 'text-stone-500' : 'text-stone-500'
+                }`}
+              >
+                <span>
+                  <kbd className="rounded border border-current/25 px-1 font-mono">1</kbd>–
+                  <kbd className="rounded border border-current/25 px-1 font-mono">3</kbd> choose
+                </span>
+                <span>
+                  <kbd className="rounded border border-current/25 px-1 font-mono">←</kbd>{' '}
+                  <kbd className="rounded border border-current/25 px-1 font-mono">→</kbd> navigate
+                </span>
+              </div>
+            </div>
+          </aside>
+        )}
+
+        {/* Score Viewport */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {/* Compact Legend + Zoom Controls */}
             <div
               className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-6 py-2 ${
@@ -769,221 +801,153 @@ export default function App() {
             />
           </div>
 
-          {/* Adaptive Conflict Resolution Inspector:
-              - Bottom dock with side-by-side cards + Prev/Next footer in Horizontal mode
-              - Right sidebar + Prev/Next footer in Page mode */}
-          {selectedConflict &&
-            (isHorizontal ? (
-              <section
-                className={`flex max-h-[45vh] shrink-0 flex-col border-t ${
-                  isDark
-                    ? 'border-stone-800 bg-[#1e1d1a]'
-                    : 'border-stone-300/80 bg-[#fcfbf7]'
+          {/* Horizontal Mode: Conflict Resolution Dock at the BOTTOM */}
+          {isHorizontal && selectedConflict && (
+            <section
+              className={`flex max-h-[45vh] shrink-0 flex-col border-t ${
+                isDark
+                  ? 'border-stone-800 bg-[#1e1d1a]'
+                  : 'border-stone-300/80 bg-[#fcfbf7]'
+              }`}
+            >
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 border-b px-5 py-2.5 ${
+                  isDark ? 'border-stone-800' : 'border-stone-200/90'
                 }`}
               >
-                <div
-                  className={`flex flex-wrap items-center justify-between gap-3 border-b px-5 py-2.5 ${
-                    isDark ? 'border-stone-800' : 'border-stone-200/90'
-                  }`}
-                >
-                  <div className="flex items-baseline gap-3">
-                    <h3 className="font-serif text-base font-semibold">
-                      {formatConflictLabel(selectedConflict)}
-                    </h3>
-                    <span
-                      className={`text-xs ${
-                        isDark ? 'text-stone-400' : 'text-stone-500'
-                      }`}
-                    >
-                      {selectedConflict.description}
-                    </span>
-                  </div>
-
-                  <button
-                    onClick={() => selectConflict(null)}
-                    className={`rounded-md p-1 transition ${
-                      isDark
-                        ? 'text-stone-400 hover:bg-stone-800 hover:text-white'
-                        : 'text-stone-400 hover:bg-stone-100 hover:text-stone-800'
-                    }`}
-                    title="Close panel"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
-                  {selectedConflict.warnings.length > 0 && (
-                    <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-400/50 bg-amber-500/10 p-2 text-[11px] text-amber-700 dark:text-amber-300">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <div>{selectedConflict.warnings.join(' ')}</div>
-                    </div>
-                  )}
-
-                  <div
-                    className={`grid grid-cols-1 gap-3.5 ${
-                      getAvailableOptions(selectedConflict).length === 3
-                        ? 'md:grid-cols-3'
-                        : 'md:grid-cols-2'
-                    }`}
-                  >
-                    {getAvailableOptions(selectedConflict).map((opt) =>
-                      renderOptionCard(opt, selectedConflict)
-                    )}
-                  </div>
-                </div>
-
-                {/* Bounded Previous / Next Navigation Bar directly below the option cards */}
-                <div
-                  className={`flex shrink-0 items-center justify-between gap-3 border-t px-5 py-2 ${
-                    isDark
-                      ? 'border-stone-800 bg-[#1a1916]'
-                      : 'border-stone-200/90 bg-[#f6f3eb]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    disabled={!prevConflict}
-                    onClick={() => prevConflict && selectConflict(prevConflict.id)}
-                    title={prevConflict ? `Previous: ${formatConflictLabel(prevConflict)} (←)` : 'First change'}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
-                      isDark
-                        ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
-                        : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
-                    }`}
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                    <span>
-                      {prevConflict ? formatConflictLabel(prevConflict) : 'Previous'}
-                    </span>
-                  </button>
-
+                <div className="flex items-baseline gap-3">
+                  <h3 className="font-serif text-base font-semibold">
+                    {formatConflictLabel(selectedConflict)}
+                  </h3>
                   <span
-                    className={`font-mono text-[11px] ${
+                    className={`text-xs ${
                       isDark ? 'text-stone-400' : 'text-stone-500'
                     }`}
                   >
+                    {selectedConflict.description}
+                  </span>
+                </div>
+
+                <button
+                  onClick={() => selectConflict(null)}
+                  className={`rounded-md p-1 transition ${
+                    isDark
+                      ? 'text-stone-400 hover:bg-stone-800 hover:text-white'
+                      : 'text-stone-400 hover:bg-stone-100 hover:text-stone-800'
+                  }`}
+                  title="Close panel"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-3">
+                {selectedConflict.warnings.length > 0 && (
+                  <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-400/50 bg-amber-500/10 p-2 text-[11px] text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <div>{selectedConflict.warnings.join(' ')}</div>
+                  </div>
+                )}
+
+                <div
+                  className={`grid grid-cols-1 gap-3.5 ${
+                    getAvailableOptions(selectedConflict).length === 3
+                      ? 'md:grid-cols-3'
+                      : 'md:grid-cols-2'
+                  }`}
+                >
+                  {getAvailableOptions(selectedConflict).map((opt, idx) =>
+                    renderOptionCard(opt, selectedConflict, idx + 1)
+                  )}
+                </div>
+              </div>
+
+              {/* Bounded Previous / Next Navigation Bar + Keyboard Shortcut Instructions */}
+              <div
+                className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-2 ${
+                  isDark
+                    ? 'border-stone-800 bg-[#1a1916]'
+                    : 'border-stone-200/90 bg-[#f6f3eb]'
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={!prevConflict}
+                  onClick={() => prevConflict && selectConflict(prevConflict.id)}
+                  title={
+                    prevConflict
+                      ? `Previous: ${formatConflictLabel(prevConflict)} (←)`
+                      : 'First change'
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                    isDark
+                      ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
+                      : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
+                  }`}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>
+                    {prevConflict ? formatConflictLabel(prevConflict) : 'Previous'}
+                  </span>
+                </button>
+
+                <div
+                  className={`flex flex-wrap items-center gap-4 text-[11px] ${
+                    isDark ? 'text-stone-400' : 'text-stone-500'
+                  }`}
+                >
+                  <span className="font-mono font-medium">
                     Change {currentIndex + 1} of {state.conflicts.length}
                   </span>
-
-                  <button
-                    type="button"
-                    disabled={!nextConflict}
-                    onClick={() => nextConflict && selectConflict(nextConflict.id)}
-                    title={nextConflict ? `Next: ${formatConflictLabel(nextConflict)} (→)` : 'Last change'}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
-                      isDark
-                        ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
-                        : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
-                    }`}
-                  >
+                  <span className="hidden items-center gap-2.5 sm:inline-flex">
+                    <span className="opacity-35">·</span>
                     <span>
-                      {nextConflict ? formatConflictLabel(nextConflict) : 'Next'}
+                      Press{' '}
+                      <kbd className="rounded border border-current/25 px-1 font-mono text-[10px]">
+                        1
+                      </kbd>
+                      –
+                      <kbd className="rounded border border-current/25 px-1 font-mono text-[10px]">
+                        3
+                      </kbd>{' '}
+                      to choose
                     </span>
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </section>
-            ) : (
-              <aside
-                className={`flex w-[390px] shrink-0 flex-col border-l ${
-                  isDark
-                    ? 'border-stone-800 bg-[#1e1d1a]'
-                    : 'border-stone-300/75 bg-[#fcfbf7]'
-                }`}
-              >
-                <div
-                  className={`flex items-start justify-between border-b p-4 ${
-                    isDark ? 'border-stone-800' : 'border-stone-200/90'
-                  }`}
-                >
-                  <div>
-                    <h3 className="font-serif text-base font-semibold">
-                      {formatConflictLabel(selectedConflict)}
-                    </h3>
-                    <p
-                      className={`mt-0.5 text-[11px] ${
-                        isDark ? 'text-stone-400' : 'text-stone-500'
-                      }`}
-                    >
-                      {selectedConflict.description}
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => selectConflict(null)}
-                    className={`rounded-md p-1 transition ${
-                      isDark
-                        ? 'text-stone-400 hover:bg-stone-800 hover:text-white'
-                        : 'text-stone-400 hover:bg-stone-100 hover:text-stone-800'
-                    }`}
-                    title="Close panel"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
-                  {selectedConflict.warnings.length > 0 && (
-                    <div className="flex items-start gap-2 rounded-lg border border-amber-400/50 bg-amber-500/10 p-2.5 text-[11px] text-amber-700 dark:text-amber-300">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <div>{selectedConflict.warnings.join(' ')}</div>
-                    </div>
-                  )}
-
-                  {getAvailableOptions(selectedConflict).map((opt) =>
-                    renderOptionCard(opt, selectedConflict)
-                  )}
-                </div>
-
-                {/* Bounded Previous / Next Footer in Page Mode */}
-                <div
-                  className={`flex shrink-0 items-center justify-between gap-2 border-t px-4 py-2.5 ${
-                    isDark
-                      ? 'border-stone-800 bg-[#1a1916]'
-                      : 'border-stone-200/90 bg-[#f6f3eb]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    disabled={!prevConflict}
-                    onClick={() => prevConflict && selectConflict(prevConflict.id)}
-                    title={prevConflict ? `Previous: ${formatConflictLabel(prevConflict)} (←)` : 'First change'}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
-                      isDark
-                        ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
-                        : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
-                    }`}
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                    Prev
-                  </button>
-
-                  <span
-                    className={`font-mono text-[11px] ${
-                      isDark ? 'text-stone-400' : 'text-stone-500'
-                    }`}
-                  >
-                    {currentIndex + 1} / {state.conflicts.length}
+                    <span className="opacity-35">·</span>
+                    <span>
+                      <kbd className="rounded border border-current/25 px-1 font-mono text-[10px]">
+                        ←
+                      </kbd>{' '}
+                      <kbd className="rounded border border-current/25 px-1 font-mono text-[10px]">
+                        →
+                      </kbd>{' '}
+                      to switch change
+                    </span>
                   </span>
-
-                  <button
-                    type="button"
-                    disabled={!nextConflict}
-                    onClick={() => nextConflict && selectConflict(nextConflict.id)}
-                    title={nextConflict ? `Next: ${formatConflictLabel(nextConflict)} (→)` : 'Last change'}
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
-                      isDark
-                        ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
-                        : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
-                    }`}
-                  >
-                    Next
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
                 </div>
-              </aside>
-            ))}
-        </div>
+
+                <button
+                  type="button"
+                  disabled={!nextConflict}
+                  onClick={() => nextConflict && selectConflict(nextConflict.id)}
+                  title={
+                    nextConflict
+                      ? `Next: ${formatConflictLabel(nextConflict)} (→)`
+                      : 'Last change'
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-35 ${
+                    isDark
+                      ? 'border-stone-700 bg-stone-900 text-stone-200 hover:border-stone-500 hover:text-white'
+                      : 'border-stone-300 bg-white text-stone-700 hover:border-stone-400 hover:text-stone-950'
+                  }`}
+                >
+                  <span>
+                    {nextConflict ? formatConflictLabel(nextConflict) : 'Next'}
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </section>
+          )}
       </div>
     </div>
   );
