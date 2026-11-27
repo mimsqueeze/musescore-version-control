@@ -16,6 +16,7 @@ interface InteractiveScoreCanvasProps {
   bundle: LayoutsBundle | null;
   bundleError: string | null;
   layoutMode: 'continuous' | 'page';
+  zoom: number;
   staves: StaffInfo[];
   conflicts: MergeConflict[];
   resolutions: Record<string, ConflictChoice>;
@@ -96,6 +97,7 @@ export function InteractiveScoreCanvas({
   bundle,
   bundleError,
   layoutMode,
+  zoom,
   staves,
   conflicts,
   resolutions,
@@ -251,23 +253,26 @@ export function InteractiveScoreCanvas({
       ref={scrollContainerRef}
       className={
         isContinuous
-          ? 'overflow-x-auto pb-4'
-          : 'relative space-y-6'
+          ? 'overflow-x-auto pb-3'
+          : 'relative space-y-6 overflow-x-auto'
       }
     >
       {bundle.base.pages.map((page, pageIdx) => {
         const vb = page.viewBox;
-        // In horizontal mode, size by comfortable fixed vertical scale (~540px tall) so notes are crisp and scrollable
-        const continuousHeightPx = 540;
+        // Scale height smoothly with zoom in horizontal mode; scale page width in page mode
+        const continuousHeightPx = Math.round(470 * zoom);
         const continuousWidthPx = Math.max(
-          900,
+          640,
           Math.round((vb.width / Math.max(1, vb.height)) * continuousHeightPx)
         );
+        const pageWidthPx = Math.round(920 * zoom);
 
         return (
           <div
             key={`${layoutMode}-${page.page}`}
             className={`relative overflow-hidden rounded-xl border ${
+              isContinuous ? '' : 'mx-auto'
+            } ${
               isDark
                 ? 'border-stone-700/80 shadow-[0_16px_44px_-12px_rgba(0,0,0,0.6)]'
                 : 'border-stone-300/90 shadow-[0_12px_36px_-12px_rgba(41,37,36,0.18),0_2px_6px_rgba(41,37,36,0.06)]'
@@ -276,7 +281,7 @@ export function InteractiveScoreCanvas({
               backgroundColor: ARCHIVAL_PAPER,
               ...(isContinuous
                 ? { width: `${continuousWidthPx}px`, height: `${continuousHeightPx}px` }
-                : {}),
+                : { width: `${pageWidthPx}px`, maxWidth: 'none' }),
             }}
           >
             {/* Tinted Base MuseScore Engraved SVG */}
