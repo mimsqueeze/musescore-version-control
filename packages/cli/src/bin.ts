@@ -77,10 +77,21 @@ async function main(): Promise<void> {
   if (cmd === 'install-plugin') {
     const __dirname = path.dirname(fileURLToPath(import.meta.url));
     const srcPlugin = path.resolve(__dirname, '../../../plugin/musescore-vcs-worker.qml');
-    const pluginsDir =
-      process.platform === 'linux'
-        ? path.join(os.homedir(), '.local', 'share', 'MuseScore', 'MuseScore4', 'plugins')
-        : path.join(os.homedir(), 'Documents', 'MuseScore4', 'Plugins');
+
+    let pluginsDir: string;
+    if (process.platform === 'linux') {
+      pluginsDir = path.join(os.homedir(), '.local', 'share', 'MuseScore', 'MuseScore4', 'plugins');
+    } else {
+      // On Windows, Documents is often redirected into OneDrive\Documents
+      const oneDrivePlugins = path.join(os.homedir(), 'OneDrive', 'Documents', 'MuseScore4', 'Plugins');
+      const localPlugins = path.join(os.homedir(), 'Documents', 'MuseScore4', 'Plugins');
+      const hasOneDrive = await fs
+        .access(path.dirname(oneDrivePlugins))
+        .then(() => true)
+        .catch(() => false);
+      pluginsDir = hasOneDrive ? oneDrivePlugins : localPlugins;
+    }
+
     const destPlugin = path.join(pluginsDir, 'musescore-vcs-worker.qml');
 
     await fs.mkdir(pluginsDir, { recursive: true });
