@@ -7,6 +7,7 @@ import {
   getFirstChildElement,
   getScoreElement,
   getScoreStaves,
+  hasCrossMeasureSpanner,
   parseMscx,
   serializeNode,
   summarizeMeasure,
@@ -373,9 +374,9 @@ export function mergeScores(
       } else {
         const hasSpanner = group.some(
           (item) =>
-            item.bSum?.hasCrossMeasureSpanner ||
-            item.oSum?.hasCrossMeasureSpanner ||
-            item.tSum?.hasCrossMeasureSpanner
+            (item.bEl && hasCrossMeasureSpanner(item.bEl, item.m, first.m, last.m)) ||
+            (item.oEl && hasCrossMeasureSpanner(item.oEl, item.m, first.m, last.m)) ||
+            (item.tEl && hasCrossMeasureSpanner(item.tEl, item.m, first.m, last.m))
         );
         const conflictWarnings = hasSpanner
           ? [

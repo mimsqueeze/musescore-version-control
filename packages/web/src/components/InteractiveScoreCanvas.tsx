@@ -292,9 +292,10 @@ export function InteractiveScoreCanvas({
             const gapAbove = prevBand ? band.top - prevBand.bottom : 9999;
             const gapBelow = nextBand ? nextBand.top - band.bottom : 9999;
 
-            // Asymmetric vertical padding: extra room below staff for dynamics (mp, mf, f, ff)
-            const padTop = Math.min(230, Math.round(gapAbove * 0.32));
-            const padBottom = Math.min(460, Math.round(gapBelow * 0.5));
+            // Generous vertical padding so Tempo, RehearsalMark, StaffText (pizz./dolce),
+            // slurs, fermatas, clefs, and dynamics (mp/mf/f/ff) are all unclipped
+            const padTop = Math.min(450, Math.round(gapAbove * 0.47));
+            const padBottom = Math.min(470, Math.round(gapBelow * 0.50));
             return {
               page: mBox.page,
               systemY: mBox.y,
@@ -585,10 +586,10 @@ export function InteractiveScoreCanvas({
                             Math.abs(firstGlobalRect.systemY - row[0].systemY) < 120 &&
                             rowIdx === 0;
 
-                          const pillWidth = Math.max(badgeText.length * 76 + 110, 1060);
-                          const pillHeight = 194;
-                          const pillX = rx + 20;
-                          const pillY = Math.max(vb.y + 20, ry - pillHeight - 20);
+                          const pillWidth = Math.max(badgeText.length * 74 + 105, 1020);
+                          const pillHeight = 184;
+                          const pillX = rx + 24;
+                          const pillY = Math.max(vb.y + 16, ry - Math.round(pillHeight * 0.52));
 
                           return (
                             <g

@@ -318,18 +318,30 @@ function formatPitch(midiPitch: number, tpc?: number): string {
   return `${noteName}${octave}`;
 }
 
-export function hasCrossMeasureSpanner(measureEl: XmlElement): boolean {
+export function hasCrossMeasureSpanner(
+  measureEl: XmlElement,
+  measureIndex = 0,
+  rangeStart = measureIndex,
+  rangeEnd = measureIndex
+): boolean {
   const spanners = measureEl.getElementsByTagName('Spanner');
   for (let i = 0; i < spanners.length; i++) {
     const sp = spanners[i];
     const nextEl = getFirstChildElement(sp, 'next');
     const prevEl = getFirstChildElement(sp, 'prev');
-    if (nextEl || prevEl) {
-      const loc = getFirstChildElement(nextEl ?? prevEl!, 'location');
+    const refEl = nextEl ?? prevEl;
+    if (refEl) {
+      const loc = getFirstChildElement(refEl, 'location');
       if (loc) {
         const measuresEl = getFirstChildElement(loc, 'measures');
-        if (measuresEl && getDirectText(measuresEl) !== '0') {
-          return true;
+        if (measuresEl) {
+          const offset = Number(getDirectText(measuresEl));
+          if (Number.isFinite(offset) && offset !== 0) {
+            const targetMeasure = measureIndex + offset;
+            if (targetMeasure < rangeStart || targetMeasure > rangeEnd) {
+              return true;
+            }
+          }
         }
       }
     }

@@ -100,10 +100,11 @@ export function MeasureCropSvg({
       const gapAbove = prevBand ? band.top - prevBand.bottom : 9999;
       const gapBelow = nextBand ? nextBand.top - band.bottom : 9999;
 
-      // Generous bottom margin so dynamics (mp, mf, f, ff) & low ledger lines never clip
+      // Generous asymmetric margins so Tempo, RehearsalMarks, StaffText (pizz./dolce/espressivo),
+      // slurs, fermatas, and Dynamics (mp, mf, f, ff) never clip
       const padX = group.length > 1 ? 85 : 110;
-      const padTop = Math.min(270, Math.round(gapAbove * 0.4));
-      const padBottom = Math.min(480, Math.round(gapBelow * 0.54));
+      const padTop = Math.min(460, Math.round(gapAbove * 0.48));
+      const padBottom = Math.min(480, Math.round(gapBelow * 0.51));
 
       const minX = Math.min(...group.map((g) => g.x));
       const maxX = Math.max(...group.map((g) => g.x + g.width));
@@ -144,7 +145,7 @@ export function MeasureCropSvg({
         <svg
           key={row.key}
           viewBox={row.viewBox}
-          className="block h-auto max-h-[156px] w-full"
+          className="block h-auto max-h-[175px] w-full"
           preserveAspectRatio="xMidYMid meet"
           dangerouslySetInnerHTML={{ __html: row.inner }}
         />
