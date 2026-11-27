@@ -162,7 +162,7 @@ export function buildContinuousScore(fullMscx: string): string {
   }
 
   const widthInches = Math.max(11, Math.min(240, measureCount * 1.65 + 2.5));
-  const heightInches = Math.max(4.6, 2.2 + staves.length * 1.35);
+  const heightInches = Math.max(4.6, 2.0 + staves.length * 1.5);
 
   const overrides: Record<string, string> = {
     pageWidth: widthInches.toFixed(2),

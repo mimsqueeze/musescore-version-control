@@ -11,12 +11,15 @@ import type {
 } from '../types.ts';
 
 export const ARCHIVAL_PAPER = '#f8f4e8';
+export const MIN_SCORE_ZOOM = 0.35;
+export const MAX_SCORE_ZOOM = 1.8;
 
 interface InteractiveScoreCanvasProps {
   bundle: LayoutsBundle | null;
   bundleError: string | null;
   layoutMode: 'continuous' | 'page';
   zoom: number;
+  onZoomChange: (nextZoom: number) => void;
   staves: StaffInfo[];
   conflicts: MergeConflict[];
   resolutions: Record<string, ConflictChoice>;
@@ -98,6 +101,7 @@ export function InteractiveScoreCanvas({
   bundleError,
   layoutMode,
   zoom,
+  onZoomChange,
   staves,
   conflicts,
   resolutions,
@@ -110,6 +114,9 @@ export function InteractiveScoreCanvas({
   onSelectConflict,
 }: InteractiveScoreCanvasProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const zoomRef = useRef(zoom);
+  const pendingScrollRef = useRef<{ left: number; top: number } | null>(null);
+  zoomRef.current = zoom;
 
   const pageInners = useMemo(() => {
     if (!bundle) return null;
@@ -124,6 +131,76 @@ export function InteractiveScoreCanvas({
     if (!bundle) return [];
     return bundle.base.pages.map((p) => tintMuseScoreSvg(p.svg, ARCHIVAL_PAPER));
   }, [bundle]);
+
+  // Apply cursor-anchored scroll adjustment right after zoom renders
+  useEffect(() => {
+    const pending = pendingScrollRef.current;
+    const container = scrollContainerRef.current;
+    if (pending && container) {
+      container.scrollLeft = pending.left;
+      container.scrollTop = pending.top;
+      pendingScrollRef.current = null;
+    }
+  }, [zoom]);
+
+  // Intercept Ctrl+Wheel / trackpad pinch & Ctrl+/-/0 inside the sheet music box
+  // so zooming scales ONLY the sheet music canvas (toward the cursor!) without zooming the browser page
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    function handleWheel(e: WheelEvent) {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const oldZoom = zoomRef.current;
+      // Smooth proportional zoom factor (works cleanly for both discrete mouse wheel & trackpad pinch)
+      const factor = Math.exp(-e.deltaY * 0.0022);
+      const nextZoom = Math.min(
+        MAX_SCORE_ZOOM,
+        Math.max(MIN_SCORE_ZOOM, Math.round(oldZoom * factor * 100) / 100)
+      );
+      if (nextZoom === oldZoom) return;
+
+      const rect = container!.getBoundingClientRect();
+      const pointerX = e.clientX - rect.left;
+      const pointerY = e.clientY - rect.top;
+      const ratio = nextZoom / oldZoom;
+
+      pendingScrollRef.current = {
+        left: Math.max(0, (container!.scrollLeft + pointerX) * ratio - pointerX),
+        top: Math.max(0, (container!.scrollTop + pointerY) * ratio - pointerY),
+      };
+
+      onZoomChange(nextZoom);
+    }
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (!e.ctrlKey && !e.metaKey) return;
+      if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        onZoomChange(
+          Math.min(MAX_SCORE_ZOOM, Math.round((zoomRef.current + 0.1) * 100) / 100)
+        );
+      } else if (e.key === '-') {
+        e.preventDefault();
+        onZoomChange(
+          Math.max(MIN_SCORE_ZOOM, Math.round((zoomRef.current - 0.1) * 100) / 100)
+        );
+      } else if (e.key === '0') {
+        e.preventDefault();
+        onZoomChange(layoutMode === 'continuous' ? 0.85 : 1);
+      }
+    }
+
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    container.addEventListener('keydown', handleKeyDown);
+    return () => {
+      container.removeEventListener('wheel', handleWheel);
+      container.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onZoomChange, layoutMode]);
 
   // Smoothly scroll the horizontal ribbon to center the selected conflict when clicked in sidebar
   useEffect(() => {
@@ -159,414 +236,422 @@ export function InteractiveScoreCanvas({
     container.scrollTo({ left: scrollTarget, behavior: 'smooth' });
   }, [selectedConflictId, layoutMode, bundle, conflicts]);
 
-  if (!museScoreAvailable) {
-    return (
-      <div
-        className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-stone-300 p-10 text-sm text-stone-600"
-        style={{ backgroundColor: ARCHIVAL_PAPER }}
-      >
-        <Music2 className="h-5 w-5" />
-        <span>Install MuseScore Studio 4 to enable full-score overlays.</span>
-      </div>
-    );
-  }
-
-  if (bundleError) {
-    return (
-      <div className="rounded-xl border border-rose-300 bg-rose-50 p-6 text-sm text-rose-800">
-        {bundleError}
-      </div>
-    );
-  }
-
-  if (!bundle || !pageInners) {
-    return (
-      <div
-        className="flex min-h-[380px] flex-col items-center justify-center gap-3 rounded-xl border border-stone-300/80 p-8 text-stone-600 shadow-sm"
-        style={{ backgroundColor: ARCHIVAL_PAPER }}
-      >
-        <Loader2 className="h-6 w-6 animate-spin text-stone-700" />
-        <span className="font-serif text-base font-medium text-stone-800">
-          Engraving {layoutMode === 'continuous' ? 'horizontal' : 'page'} score with MuseScore
-          Studio 4...
-        </span>
-      </div>
-    );
-  }
-
   const staffIndexById = new Map(staves.map((s, idx) => [s.id, idx]));
-
-  const measureMaps: Record<ConflictChoice, Map<number, MeasureBox>> = {
-    base: new Map(bundle.base.measures.map((m) => [m.measureIndex, m])),
-    ours: new Map(bundle.ours.measures.map((m) => [m.measureIndex, m])),
-    theirs: new Map(bundle.theirs.measures.map((m) => [m.measureIndex, m])),
-  };
-
-  const headerMaps: Record<ConflictChoice, Map<string, HeaderTextBox>> = {
-    base: new Map(bundle.base.headerTexts.map((h) => [h.style, h])),
-    ours: new Map(bundle.ours.headerTexts.map((h) => [h.style, h])),
-    theirs: new Map(bundle.theirs.headerTexts.map((h) => [h.style, h])),
-  };
-
-  const measureConflicts = conflicts.filter(
-    (c) => c.kind === 'measure' && c.measureIndex !== undefined && c.staffId !== undefined
-  );
-  const textConflicts = conflicts.filter(
-    (c) => c.kind === 'text' && c.textStyle !== undefined
-  );
-
-  function getSingleMeasureRect(version: ConflictChoice, measureIndex: number, staffId: string) {
-    const mBox = measureMaps[version].get(measureIndex);
-    if (!mBox) return null;
-    const sIdx = staffIndexById.get(staffId) ?? 0;
-    const band = mBox.staffBands[sIdx] ?? mBox.staffBands[0];
-    const padY = 175;
-    return {
-      page: mBox.page,
-      systemY: mBox.y,
-      x: mBox.x,
-      y: band.top - padY,
-      width: mBox.width,
-      height: band.bottom - band.top + padY * 2,
-      staffTop: band.top,
-      staffBottom: band.bottom,
-    };
-  }
-
-  function getConflictMeasureRange(c: MergeConflict): number[] {
-    const start = c.measureIndex ?? 0;
-    const end = c.endMeasureIndex ?? start;
-    const indices: number[] = [];
-    for (let m = start; m <= end; m++) indices.push(m);
-    return indices;
-  }
-
-  function effectiveVersionFor(conflict: MergeConflict): ConflictChoice {
-    if (conflict.id === selectedConflictId && previewChoice) return previewChoice;
-    return resolutions[conflict.id] ?? 'base';
-  }
 
   const isContinuous = layoutMode === 'continuous';
 
   return (
     <div
       ref={scrollContainerRef}
-      className={
-        isContinuous
-          ? 'overflow-x-auto pb-3'
-          : 'relative space-y-6 overflow-x-auto'
-      }
+      tabIndex={0}
+      className="min-h-0 flex-1 overflow-auto px-6 py-4 outline-none"
     >
-      {bundle.base.pages.map((page, pageIdx) => {
-        const vb = page.viewBox;
-        // Scale height smoothly with zoom in horizontal mode; scale page width in page mode
-        const continuousHeightPx = Math.round(470 * zoom);
-        const continuousWidthPx = Math.max(
-          640,
-          Math.round((vb.width / Math.max(1, vb.height)) * continuousHeightPx)
-        );
-        const pageWidthPx = Math.round(920 * zoom);
+      {!museScoreAvailable ? (
+        <div
+          className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-stone-300 p-10 text-sm text-stone-600"
+          style={{ backgroundColor: ARCHIVAL_PAPER }}
+        >
+          <Music2 className="h-5 w-5" />
+          <span>Install MuseScore Studio 4 to enable full-score overlays.</span>
+        </div>
+      ) : bundleError ? (
+        <div className="rounded-xl border border-rose-300 bg-rose-50 p-6 text-sm text-rose-800">
+          {bundleError}
+        </div>
+      ) : !bundle || !pageInners ? (
+        <div
+          className="flex min-h-[360px] flex-col items-center justify-center gap-3 rounded-xl border border-stone-300/80 p-8 text-stone-600 shadow-sm"
+          style={{ backgroundColor: ARCHIVAL_PAPER }}
+        >
+          <Loader2 className="h-6 w-6 animate-spin text-stone-700" />
+          <span className="font-serif text-base font-medium text-stone-800">
+            Engraving {isContinuous ? 'horizontal' : 'page'} score with MuseScore Studio 4...
+          </span>
+        </div>
+      ) : (
+        (() => {
+          const measureMaps: Record<ConflictChoice, Map<number, MeasureBox>> = {
+            base: new Map(bundle.base.measures.map((m) => [m.measureIndex, m])),
+            ours: new Map(bundle.ours.measures.map((m) => [m.measureIndex, m])),
+            theirs: new Map(bundle.theirs.measures.map((m) => [m.measureIndex, m])),
+          };
 
-        return (
-          <div
-            key={`${layoutMode}-${page.page}`}
-            className={`relative overflow-hidden rounded-xl border ${
-              isContinuous ? '' : 'mx-auto'
-            } ${
-              isDark
-                ? 'border-stone-700/80 shadow-[0_16px_44px_-12px_rgba(0,0,0,0.6)]'
-                : 'border-stone-300/90 shadow-[0_12px_36px_-12px_rgba(41,37,36,0.18),0_2px_6px_rgba(41,37,36,0.06)]'
-            }`}
-            style={{
-              backgroundColor: ARCHIVAL_PAPER,
-              ...(isContinuous
-                ? { width: `${continuousWidthPx}px`, height: `${continuousHeightPx}px` }
-                : { width: `${pageWidthPx}px`, maxWidth: 'none' }),
-            }}
-          >
-            {/* Tinted Base MuseScore Engraved SVG */}
-            <div
-              className={isContinuous ? 'h-full w-full select-none [&>svg]:h-full [&>svg]:w-full' : 'score-svg-full select-none'}
-              dangerouslySetInnerHTML={{ __html: tintedBasePages[pageIdx] ?? page.svg }}
-            />
+          const headerMaps: Record<ConflictChoice, Map<string, HeaderTextBox>> = {
+            base: new Map(bundle.base.headerTexts.map((h) => [h.style, h])),
+            ours: new Map(bundle.ours.headerTexts.map((h) => [h.style, h])),
+            theirs: new Map(bundle.theirs.headerTexts.map((h) => [h.style, h])),
+          };
 
-            {/* 0ms Instant Composited Patches + Clickable Highlight Overlays */}
-            <svg
-              viewBox={`${vb.x} ${vb.y} ${vb.width} ${vb.height}`}
-              className="pointer-events-none absolute inset-0 h-full w-full"
-              preserveAspectRatio="xMidYMid meet"
-            >
-              {/* 1. Patched Header Texts (Title / Composer / etc.) */}
-              {textConflicts.map((conflict) => {
-                const activeVer = effectiveVersionFor(conflict);
-                if (activeVer === 'base') return null;
+          const measureConflicts = conflicts.filter(
+            (c) =>
+              c.kind === 'measure' && c.measureIndex !== undefined && c.staffId !== undefined
+          );
+          const textConflicts = conflicts.filter(
+            (c) => c.kind === 'text' && c.textStyle !== undefined
+          );
 
-                const baseBox = headerMaps.base.get(conflict.textStyle!);
-                const srcBox = headerMaps[activeVer].get(conflict.textStyle!);
-                if (!baseBox || !srcBox || baseBox.page !== page.page) return null;
+          function getSingleMeasureRect(
+            version: ConflictChoice,
+            measureIndex: number,
+            staffId: string
+          ) {
+            const mBox = measureMaps[version].get(measureIndex);
+            if (!mBox) return null;
+            const sIdx = staffIndexById.get(staffId) ?? 0;
+            const band = mBox.staffBands[sIdx] ?? mBox.staffBands[0];
+            const padY = 175;
+            return {
+              page: mBox.page,
+              systemY: mBox.y,
+              x: mBox.x,
+              y: band.top - padY,
+              width: mBox.width,
+              height: band.bottom - band.top + padY * 2,
+              staffTop: band.top,
+              staffBottom: band.bottom,
+            };
+          }
 
-                const bandTop = Math.min(baseBox.y, srcBox.y) - 110;
-                const bandBottom =
-                  Math.max(baseBox.y + baseBox.height, srcBox.y + srcBox.height) + 110;
-                const bandHeight = bandBottom - bandTop;
-                const bandX = Math.max(vb.x, Math.min(baseBox.x, srcBox.x) - 200);
-                const bandRight = Math.min(
-                  vb.x + vb.width,
-                  Math.max(baseBox.x + baseBox.width, srcBox.x + srcBox.width) + 400
+          function getConflictMeasureRange(c: MergeConflict): number[] {
+            const start = c.measureIndex ?? 0;
+            const end = c.endMeasureIndex ?? start;
+            const indices: number[] = [];
+            for (let m = start; m <= end; m++) indices.push(m);
+            return indices;
+          }
+
+          function effectiveVersionFor(conflict: MergeConflict): ConflictChoice {
+            if (conflict.id === selectedConflictId && previewChoice) return previewChoice;
+            return resolutions[conflict.id] ?? 'base';
+          }
+
+          return (
+            <div className={isContinuous ? 'inline-flex flex-col gap-6' : 'space-y-6'}>
+              {bundle.base.pages.map((page, pageIdx) => {
+                const vb = page.viewBox;
+                // Scale cleanly by zoom; taller base height for 4+ staves so every staff stays crisp
+                const baseContinuousHeight = Math.max(460, 220 + staves.length * 125);
+                const continuousHeightPx = Math.round(baseContinuousHeight * zoom);
+                const continuousWidthPx = Math.max(
+                  640,
+                  Math.round((vb.width / Math.max(1, vb.height)) * continuousHeightPx)
                 );
-                const bandW = Math.max(100, bandRight - bandX);
-                const srcInner = pageInners[activeVer][srcBox.page] ?? '';
+                const pageWidthPx = Math.round(920 * zoom);
 
                 return (
-                  <g key={`patch-text-${conflict.id}`}>
-                    <rect
-                      x={bandX}
-                      y={bandTop}
-                      width={bandW}
-                      height={bandHeight}
-                      fill={ARCHIVAL_PAPER}
-                    />
-                    <svg
-                      x={bandX}
-                      y={bandTop}
-                      width={bandW}
-                      height={bandHeight}
-                      viewBox={`${bandX} ${bandTop} ${bandW} ${bandHeight}`}
-                      dangerouslySetInnerHTML={{ __html: srcInner }}
-                    />
-                  </g>
-                );
-              })}
-
-              {/* 2. Patched Measures */}
-              {measureConflicts.map((conflict) => {
-                const activeVer = effectiveVersionFor(conflict);
-                if (activeVer === 'base') return null;
-
-                return getConflictMeasureRange(conflict).map((mIdx) => {
-                  const dst = getSingleMeasureRect('base', mIdx, conflict.staffId!);
-                  const src = getSingleMeasureRect(activeVer, mIdx, conflict.staffId!);
-                  if (!dst || !src || dst.page !== page.page) return null;
-
-                  const srcInner = pageInners[activeVer][src.page] ?? '';
-                  const lineGap = (dst.staffBottom - dst.staffTop) / 4;
-                  const staffLineYs = [0, 1, 2, 3, 4].map((i) => dst.staffTop + i * lineGap);
-
-                  return (
-                    <g key={`patch-m-${conflict.id}-${mIdx}`}>
-                      <rect
-                        x={dst.x + 10}
-                        y={dst.y}
-                        width={Math.max(0, dst.width - 20)}
-                        height={dst.height}
-                        fill={ARCHIVAL_PAPER}
-                      />
-                      {staffLineYs.map((ly, idx) => (
-                        <line
-                          key={idx}
-                          x1={dst.x}
-                          y1={ly}
-                          x2={dst.x + dst.width}
-                          y2={ly}
-                          stroke="#000000"
-                          strokeWidth={9.09}
-                        />
-                      ))}
-                      <svg
-                        x={dst.x + 12}
-                        y={dst.y}
-                        width={Math.max(0, dst.width - 24)}
-                        height={dst.height}
-                        viewBox={`${src.x + 8} ${src.y} ${Math.max(1, src.width - 16)} ${src.height}`}
-                        preserveAspectRatio="xMidYMid meet"
-                        dangerouslySetInnerHTML={{ __html: srcInner }}
-                      />
-                    </g>
-                  );
-                });
-              })}
-
-              {/* 3. Clickable Header Text Highlight Boxes */}
-              {textConflicts.map((conflict) => {
-                const activeVer = effectiveVersionFor(conflict);
-                const box =
-                  headerMaps[activeVer].get(conflict.textStyle!) ??
-                  headerMaps.base.get(conflict.textStyle!);
-                if (!box || box.page !== page.page) return null;
-
-                const choice = resolutions[conflict.id];
-                const isSelected = conflict.id === selectedConflictId;
-                const labelName = (conflict.textStyle ?? 'text').toUpperCase();
-                const { fill, stroke, badgeBg, badgeText } = getBoxVisuals(
-                  conflict,
-                  choice,
-                  isSelected,
-                  previewChoice,
-                  labelName,
-                  oursLabel,
-                  theirsLabel
-                );
-
-                const padX = 160;
-                const padY = 85;
-                const rx = box.x - padX;
-                const ry = box.y - padY;
-                const rw = box.width + padX * 2;
-                const rh = box.height + padY * 2;
-                const pillWidth = Math.max(badgeText.length * 80 + 115, 1120);
-                const pillHeight = 194;
-                const pillX = rx + 20;
-                const pillY = Math.max(vb.y + 18, ry - pillHeight - 20);
-
-                return (
-                  <g
-                    key={conflict.id}
-                    onClick={() => onSelectConflict(conflict.id)}
-                    className="pointer-events-auto cursor-pointer transition-opacity hover:opacity-95"
+                  <div
+                    key={`${layoutMode}-${page.page}`}
+                    className={`relative overflow-hidden rounded-xl border ${
+                      isContinuous ? '' : 'mx-auto'
+                    } ${
+                      isDark
+                        ? 'border-stone-700/80 shadow-[0_16px_44px_-12px_rgba(0,0,0,0.6)]'
+                        : 'border-stone-300/90 shadow-[0_12px_36px_-12px_rgba(41,37,36,0.18),0_2px_6px_rgba(41,37,36,0.06)]'
+                    }`}
+                    style={{
+                      backgroundColor: ARCHIVAL_PAPER,
+                      ...(isContinuous
+                        ? { width: `${continuousWidthPx}px`, height: `${continuousHeightPx}px` }
+                        : { width: `${pageWidthPx}px`, maxWidth: 'none' }),
+                    }}
                   >
-                    <title>{conflict.description} — Click to review</title>
-                    <rect
-                      x={rx}
-                      y={ry}
-                      width={rw}
-                      height={rh}
-                      rx={70}
-                      fill={fill}
-                      stroke={stroke}
-                      strokeWidth={isSelected ? 40 : 22}
+                    {/* Tinted Base MuseScore Engraved SVG */}
+                    <div
+                      className={
+                        isContinuous
+                          ? 'h-full w-full select-none [&>svg]:h-full [&>svg]:w-full'
+                          : 'score-svg-full select-none'
+                      }
+                      dangerouslySetInnerHTML={{
+                        __html: tintedBasePages[pageIdx] ?? page.svg,
+                      }}
                     />
-                    <rect
-                      x={pillX}
-                      y={pillY}
-                      width={pillWidth}
-                      height={pillHeight}
-                      rx={52}
-                      fill={badgeBg}
-                    />
-                    <text
-                      x={pillX + 54}
-                      y={pillY + 132}
-                      fill="#fafaf9"
-                      fontSize={102}
-                      fontWeight={700}
-                      letterSpacing="2.5"
-                      fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
+
+                    {/* 0ms Instant Composited Patches + Clickable Highlight Overlays */}
+                    <svg
+                      viewBox={`${vb.x} ${vb.y} ${vb.width} ${vb.height}`}
+                      className="pointer-events-none absolute inset-0 h-full w-full"
+                      preserveAspectRatio="xMidYMid meet"
                     >
-                      {badgeText}
-                    </text>
-                  </g>
-                );
-              })}
+                      {/* 1. Patched Header Texts */}
+                      {textConflicts.map((conflict) => {
+                        const activeVer = effectiveVersionFor(conflict);
+                        if (activeVer === 'base') return null;
 
-              {/* 4. Clickable Measure & Phrase Highlight Boxes */}
-              {measureConflicts.map((conflict) => {
-                const indices = getConflictMeasureRange(conflict);
-                const startNum = conflict.measureNumber ?? 1;
-                const endNum = conflict.endMeasureNumber ?? startNum;
-                const rangeTag =
-                  endNum > startNum ? `mm. ${startNum}–${endNum}` : `m.${startNum}`;
+                        const baseBox = headerMaps.base.get(conflict.textStyle!);
+                        const srcBox = headerMaps[activeVer].get(conflict.textStyle!);
+                        if (!baseBox || !srcBox || baseBox.page !== page.page) return null;
 
-                const choice = resolutions[conflict.id];
-                const isSelected = conflict.id === selectedConflictId;
-                const { fill, stroke, badgeBg, badgeText } = getBoxVisuals(
-                  conflict,
-                  choice,
-                  isSelected,
-                  previewChoice,
-                  rangeTag,
-                  oursLabel,
-                  theirsLabel
-                );
+                        const bandTop = Math.min(baseBox.y, srcBox.y) - 110;
+                        const bandBottom =
+                          Math.max(baseBox.y + baseBox.height, srcBox.y + srcBox.height) + 110;
+                        const bandHeight = bandBottom - bandTop;
+                        const bandX = Math.max(vb.x, Math.min(baseBox.x, srcBox.x) - 200);
+                        const bandRight = Math.min(
+                          vb.x + vb.width,
+                          Math.max(baseBox.x + baseBox.width, srcBox.x + srcBox.width) + 400
+                        );
+                        const bandW = Math.max(100, bandRight - bandX);
+                        const srcInner = pageInners[activeVer][srcBox.page] ?? '';
 
-                const rectsOnPage = indices
-                  .map((mIdx) => getSingleMeasureRect('base', mIdx, conflict.staffId!))
-                  .filter((r): r is NonNullable<typeof r> => Boolean(r && r.page === page.page));
+                        return (
+                          <g key={`patch-text-${conflict.id}`}>
+                            <rect
+                              x={bandX}
+                              y={bandTop}
+                              width={bandW}
+                              height={bandHeight}
+                              fill={ARCHIVAL_PAPER}
+                            />
+                            <svg
+                              x={bandX}
+                              y={bandTop}
+                              width={bandW}
+                              height={bandHeight}
+                              viewBox={`${bandX} ${bandTop} ${bandW} ${bandHeight}`}
+                              dangerouslySetInnerHTML={{ __html: srcInner }}
+                            />
+                          </g>
+                        );
+                      })}
 
-                if (rectsOnPage.length === 0) return null;
+                      {/* 2. Patched Measures */}
+                      {measureConflicts.map((conflict) => {
+                        const activeVer = effectiveVersionFor(conflict);
+                        if (activeVer === 'base') return null;
 
-                const rowGroups: Array<typeof rectsOnPage> = [];
-                for (const r of rectsOnPage) {
-                  const last = rowGroups[rowGroups.length - 1];
-                  if (last && Math.abs(last[0].systemY - r.systemY) < 120) {
-                    last.push(r);
-                  } else {
-                    rowGroups.push([r]);
-                  }
-                }
+                        return getConflictMeasureRange(conflict).map((mIdx) => {
+                          const dst = getSingleMeasureRect('base', mIdx, conflict.staffId!);
+                          const src = getSingleMeasureRect(activeVer, mIdx, conflict.staffId!);
+                          if (!dst || !src || dst.page !== page.page) return null;
 
-                const firstGlobalRect = getSingleMeasureRect(
-                  'base',
-                  indices[0],
-                  conflict.staffId!
-                );
+                          const srcInner = pageInners[activeVer][src.page] ?? '';
+                          const lineGap = (dst.staffBottom - dst.staffTop) / 4;
+                          const staffLineYs = [0, 1, 2, 3, 4].map(
+                            (i) => dst.staffTop + i * lineGap
+                          );
 
-                return rowGroups.map((row, rowIdx) => {
-                  const padX = 28;
-                  const rx = Math.min(...row.map((r) => r.x)) - padX;
-                  const rightX = Math.max(...row.map((r) => r.x + r.width)) + padX;
-                  const rw = rightX - rx;
-                  const ry = row[0].y;
-                  const rh = row[0].height;
+                          return (
+                            <g key={`patch-m-${conflict.id}-${mIdx}`}>
+                              <rect
+                                x={dst.x + 10}
+                                y={dst.y}
+                                width={Math.max(0, dst.width - 20)}
+                                height={dst.height}
+                                fill={ARCHIVAL_PAPER}
+                              />
+                              {staffLineYs.map((ly, idx) => (
+                                <line
+                                  key={idx}
+                                  x1={dst.x}
+                                  y1={ly}
+                                  x2={dst.x + dst.width}
+                                  y2={ly}
+                                  stroke="#000000"
+                                  strokeWidth={9.09}
+                                />
+                              ))}
+                              <svg
+                                x={dst.x + 12}
+                                y={dst.y}
+                                width={Math.max(0, dst.width - 24)}
+                                height={dst.height}
+                                viewBox={`${src.x + 8} ${src.y} ${Math.max(1, src.width - 16)} ${src.height}`}
+                                preserveAspectRatio="xMidYMid meet"
+                                dangerouslySetInnerHTML={{ __html: srcInner }}
+                              />
+                            </g>
+                          );
+                        });
+                      })}
 
-                  const isPhraseStartRow =
-                    firstGlobalRect &&
-                    firstGlobalRect.page === page.page &&
-                    Math.abs(firstGlobalRect.systemY - row[0].systemY) < 120 &&
-                    rowIdx === 0;
+                      {/* 3. Clickable Header Text Highlight Boxes */}
+                      {textConflicts.map((conflict) => {
+                        const activeVer = effectiveVersionFor(conflict);
+                        const box =
+                          headerMaps[activeVer].get(conflict.textStyle!) ??
+                          headerMaps.base.get(conflict.textStyle!);
+                        if (!box || box.page !== page.page) return null;
 
-                  const pillWidth = Math.max(badgeText.length * 76 + 110, 1060);
-                  const pillHeight = 194;
-                  const pillX = rx + 20;
-                  const pillY = Math.max(vb.y + 20, ry - pillHeight - 20);
+                        const choice = resolutions[conflict.id];
+                        const isSelected = conflict.id === selectedConflictId;
+                        const labelName = (conflict.textStyle ?? 'text').toUpperCase();
+                        const { fill, stroke, badgeBg, badgeText } = getBoxVisuals(
+                          conflict,
+                          choice,
+                          isSelected,
+                          previewChoice,
+                          labelName,
+                          oursLabel,
+                          theirsLabel
+                        );
 
-                  return (
-                    <g
-                      key={`${conflict.id}-row-${rowIdx}`}
-                      onClick={() => onSelectConflict(conflict.id)}
-                      className="pointer-events-auto cursor-pointer transition-opacity hover:opacity-95"
-                    >
-                      <title>{conflict.description} — Click to review</title>
-                      <rect
-                        x={rx}
-                        y={ry}
-                        width={rw}
-                        height={rh}
-                        rx={70}
-                        fill={fill}
-                        stroke={stroke}
-                        strokeWidth={isSelected ? 40 : 22}
-                      />
-                      {isPhraseStartRow && (
-                        <>
-                          <rect
-                            x={pillX}
-                            y={pillY}
-                            width={pillWidth}
-                            height={pillHeight}
-                            rx={52}
-                            fill={badgeBg}
-                          />
-                          <text
-                            x={pillX + 54}
-                            y={pillY + 132}
-                            fill="#fafaf9"
-                            fontSize={102}
-                            fontWeight={700}
-                            letterSpacing="2.5"
-                            fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
+                        const padX = 160;
+                        const padY = 85;
+                        const rx = box.x - padX;
+                        const ry = box.y - padY;
+                        const rw = box.width + padX * 2;
+                        const rh = box.height + padY * 2;
+                        const pillWidth = Math.max(badgeText.length * 80 + 115, 1120);
+                        const pillHeight = 194;
+                        const pillX = rx + 20;
+                        const pillY = Math.max(vb.y + 18, ry - pillHeight - 20);
+
+                        return (
+                          <g
+                            key={conflict.id}
+                            onClick={() => onSelectConflict(conflict.id)}
+                            className="pointer-events-auto cursor-pointer transition-opacity hover:opacity-95"
                           >
-                            {badgeText}
-                          </text>
-                        </>
-                      )}
-                    </g>
-                  );
-                });
+                            <title>{conflict.description} — Click to review</title>
+                            <rect
+                              x={rx}
+                              y={ry}
+                              width={rw}
+                              height={rh}
+                              rx={70}
+                              fill={fill}
+                              stroke={stroke}
+                              strokeWidth={isSelected ? 40 : 22}
+                            />
+                            <rect
+                              x={pillX}
+                              y={pillY}
+                              width={pillWidth}
+                              height={pillHeight}
+                              rx={52}
+                              fill={badgeBg}
+                            />
+                            <text
+                              x={pillX + 54}
+                              y={pillY + 132}
+                              fill="#fafaf9"
+                              fontSize={102}
+                              fontWeight={700}
+                              letterSpacing="2.5"
+                              fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
+                            >
+                              {badgeText}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* 4. Clickable Measure & Phrase Highlight Boxes */}
+                      {measureConflicts.map((conflict) => {
+                        const indices = getConflictMeasureRange(conflict);
+                        const startNum = conflict.measureNumber ?? 1;
+                        const endNum = conflict.endMeasureNumber ?? startNum;
+                        const rangeTag =
+                          endNum > startNum ? `mm. ${startNum}–${endNum}` : `m.${startNum}`;
+
+                        const choice = resolutions[conflict.id];
+                        const isSelected = conflict.id === selectedConflictId;
+                        const { fill, stroke, badgeBg, badgeText } = getBoxVisuals(
+                          conflict,
+                          choice,
+                          isSelected,
+                          previewChoice,
+                          rangeTag,
+                          oursLabel,
+                          theirsLabel
+                        );
+
+                        const rectsOnPage = indices
+                          .map((mIdx) => getSingleMeasureRect('base', mIdx, conflict.staffId!))
+                          .filter((r): r is NonNullable<typeof r> =>
+                            Boolean(r && r.page === page.page)
+                          );
+
+                        if (rectsOnPage.length === 0) return null;
+
+                        const rowGroups: Array<typeof rectsOnPage> = [];
+                        for (const r of rectsOnPage) {
+                          const last = rowGroups[rowGroups.length - 1];
+                          if (last && Math.abs(last[0].systemY - r.systemY) < 120) {
+                            last.push(r);
+                          } else {
+                            rowGroups.push([r]);
+                          }
+                        }
+
+                        const firstGlobalRect = getSingleMeasureRect(
+                          'base',
+                          indices[0],
+                          conflict.staffId!
+                        );
+
+                        return rowGroups.map((row, rowIdx) => {
+                          const padX = 28;
+                          const rx = Math.min(...row.map((r) => r.x)) - padX;
+                          const rightX = Math.max(...row.map((r) => r.x + r.width)) + padX;
+                          const rw = rightX - rx;
+                          const ry = row[0].y;
+                          const rh = row[0].height;
+
+                          const isPhraseStartRow =
+                            firstGlobalRect &&
+                            firstGlobalRect.page === page.page &&
+                            Math.abs(firstGlobalRect.systemY - row[0].systemY) < 120 &&
+                            rowIdx === 0;
+
+                          const pillWidth = Math.max(badgeText.length * 76 + 110, 1060);
+                          const pillHeight = 194;
+                          const pillX = rx + 20;
+                          const pillY = Math.max(vb.y + 20, ry - pillHeight - 20);
+
+                          return (
+                            <g
+                              key={`${conflict.id}-row-${rowIdx}`}
+                              onClick={() => onSelectConflict(conflict.id)}
+                              className="pointer-events-auto cursor-pointer transition-opacity hover:opacity-95"
+                            >
+                              <title>{conflict.description} — Click to review</title>
+                              <rect
+                                x={rx}
+                                y={ry}
+                                width={rw}
+                                height={rh}
+                                rx={70}
+                                fill={fill}
+                                stroke={stroke}
+                                strokeWidth={isSelected ? 40 : 22}
+                              />
+                              {isPhraseStartRow && (
+                                <>
+                                  <rect
+                                    x={pillX}
+                                    y={pillY}
+                                    width={pillWidth}
+                                    height={pillHeight}
+                                    rx={52}
+                                    fill={badgeBg}
+                                  />
+                                  <text
+                                    x={pillX + 54}
+                                    y={pillY + 132}
+                                    fill="#fafaf9"
+                                    fontSize={102}
+                                    fontWeight={700}
+                                    letterSpacing="2.5"
+                                    fontFamily="'Plus Jakarta Sans', system-ui, sans-serif"
+                                  >
+                                    {badgeText}
+                                  </text>
+                                </>
+                              )}
+                            </g>
+                          );
+                        });
+                      })}
+                    </svg>
+                  </div>
+                );
               })}
-            </svg>
-          </div>
-        );
-      })}
+            </div>
+          );
+        })()
+      )}
     </div>
   );
 }

@@ -15,7 +15,12 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { ARCHIVAL_PAPER, InteractiveScoreCanvas } from './components/InteractiveScoreCanvas.tsx';
+import {
+  ARCHIVAL_PAPER,
+  InteractiveScoreCanvas,
+  MAX_SCORE_ZOOM,
+  MIN_SCORE_ZOOM,
+} from './components/InteractiveScoreCanvas.tsx';
 import { MeasureCropSvg } from './components/MeasureCropSvg.tsx';
 import type {
   ConflictChoice,
@@ -26,8 +31,6 @@ import type {
 
 type LayoutMode = 'continuous' | 'page';
 
-const MIN_ZOOM = 0.4;
-const MAX_ZOOM = 1.5;
 const ZOOM_STEP = 0.1;
 
 export default function App() {
@@ -121,7 +124,7 @@ export default function App() {
   function adjustZoom(delta: number) {
     setZoom((z) => {
       const next = Math.round((z + delta) * 100) / 100;
-      return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
+      return Math.min(MAX_SCORE_ZOOM, Math.max(MIN_SCORE_ZOOM, next));
     });
   }
 
@@ -619,88 +622,93 @@ export default function App() {
 
         {/* Center + Adaptive Inspector Container */}
         <div className={`flex min-h-0 min-w-0 flex-1 ${isHorizontal ? 'flex-col' : 'flex-row'}`}>
-          {/* Score Viewport */}
-          <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-4">
-            <div className="space-y-3">
-              {/* Compact Legend + Zoom Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div
-                  className={`flex items-center gap-4 text-xs ${
-                    isDark ? 'text-stone-400' : 'text-stone-600'
-                  }`}
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-xs bg-amber-600" />
-                    3-Way
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-xs bg-indigo-600" />
-                    {state.oursLabel}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="h-2.5 w-2.5 rounded-xs bg-teal-600" />
-                    {state.theirsLabel}
-                  </span>
-                </div>
-
-                {/* Score Zoom Control */}
-                <div
-                  className={`flex items-center gap-1 rounded-lg border p-0.5 text-xs ${
-                    isDark
-                      ? 'border-stone-800 bg-stone-900 text-stone-300'
-                      : 'border-stone-300/80 bg-[#fcfbf7] text-stone-700'
-                  }`}
-                >
-                  <button
-                    onClick={() => adjustZoom(-ZOOM_STEP)}
-                    disabled={zoom <= MIN_ZOOM}
-                    title="Zoom out"
-                    className={`rounded p-1 transition disabled:opacity-35 ${
-                      isDark ? 'hover:bg-stone-800' : 'hover:bg-stone-200/70'
-                    }`}
-                  >
-                    <ZoomOut className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    onClick={() => setZoom(isHorizontal ? 0.85 : 1)}
-                    title="Reset zoom"
-                    className={`min-w-[46px] rounded px-1.5 py-0.5 text-center font-mono text-[11px] font-medium transition ${
-                      isDark ? 'hover:bg-stone-800' : 'hover:bg-stone-200/70'
-                    }`}
-                  >
-                    {Math.round(zoom * 100)}%
-                  </button>
-                  <button
-                    onClick={() => adjustZoom(ZOOM_STEP)}
-                    disabled={zoom >= MAX_ZOOM}
-                    title="Zoom in"
-                    className={`rounded p-1 transition disabled:opacity-35 ${
-                      isDark ? 'hover:bg-stone-800' : 'hover:bg-stone-200/70'
-                    }`}
-                  >
-                    <ZoomIn className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+          {/* Score Viewport: non-scrolling toolbar + full-height scroll box so horizontal scrollbar borders the bottom dock */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {/* Compact Legend + Zoom Controls */}
+            <div
+              className={`flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-6 py-2 ${
+                isDark
+                  ? 'border-stone-800/80 bg-[#1a1916]'
+                  : 'border-stone-300/60 bg-[#f4f0e7]'
+              }`}
+            >
+              <div
+                className={`flex items-center gap-4 text-xs ${
+                  isDark ? 'text-stone-400' : 'text-stone-600'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-xs bg-amber-600" />
+                  3-Way
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-xs bg-indigo-600" />
+                  {state.oursLabel}
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="h-2.5 w-2.5 rounded-xs bg-teal-600" />
+                  {state.theirsLabel}
+                </span>
               </div>
 
-              <InteractiveScoreCanvas
-                bundle={activeBundle}
-                bundleError={activeBundleError}
-                layoutMode={layoutMode}
-                zoom={zoom}
-                staves={state.staves}
-                conflicts={state.conflicts}
-                resolutions={state.resolutions}
-                selectedConflictId={selectedConflict?.id ?? null}
-                previewChoice={previewChoice}
-                oursLabel={state.oursLabel}
-                theirsLabel={state.theirsLabel}
-                isDark={isDark}
-                museScoreAvailable={state.museScoreAvailable}
-                onSelectConflict={(id) => selectConflict(id)}
-              />
+              {/* Score Zoom Control (Ctrl+Scroll / Pinch inside score box also zooms canvas only) */}
+              <div
+                className={`flex items-center gap-1 rounded-lg border p-0.5 text-xs ${
+                  isDark
+                    ? 'border-stone-800 bg-stone-900 text-stone-300'
+                    : 'border-stone-300/80 bg-[#fcfbf7] text-stone-700'
+                }`}
+              >
+                <button
+                  onClick={() => adjustZoom(-ZOOM_STEP)}
+                  disabled={zoom <= MIN_SCORE_ZOOM}
+                  title="Zoom out score (or Ctrl + Scroll / Pinch in score)"
+                  className={`rounded p-1 transition disabled:opacity-35 ${
+                    isDark ? 'hover:bg-stone-800' : 'hover:bg-stone-200/70'
+                  }`}
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={() => setZoom(isHorizontal ? 0.85 : 1)}
+                  title="Reset zoom (Ctrl+0 in score)"
+                  className={`min-w-[46px] rounded px-1.5 py-0.5 text-center font-mono text-[11px] font-medium transition ${
+                    isDark ? 'hover:bg-stone-800' : 'hover:bg-stone-200/70'
+                  }`}
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  onClick={() => adjustZoom(ZOOM_STEP)}
+                  disabled={zoom >= MAX_SCORE_ZOOM}
+                  title="Zoom in score (or Ctrl + Scroll / Pinch in score)"
+                  className={`rounded p-1 transition disabled:opacity-35 ${
+                    isDark ? 'hover:bg-stone-800' : 'hover:bg-stone-200/70'
+                  }`}
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-          </main>
+
+            <InteractiveScoreCanvas
+              bundle={activeBundle}
+              bundleError={activeBundleError}
+              layoutMode={layoutMode}
+              zoom={zoom}
+              onZoomChange={setZoom}
+              staves={state.staves}
+              conflicts={state.conflicts}
+              resolutions={state.resolutions}
+              selectedConflictId={selectedConflict?.id ?? null}
+              previewChoice={previewChoice}
+              oursLabel={state.oursLabel}
+              theirsLabel={state.theirsLabel}
+              isDark={isDark}
+              museScoreAvailable={state.museScoreAvailable}
+              onSelectConflict={(id) => selectConflict(id)}
+            />
+          </div>
 
           {/* Adaptive Conflict Resolution Inspector:
               - Bottom dock with side-by-side cards in Horizontal mode
