@@ -1,7 +1,8 @@
-import type { ConflictChoice, ConflictResolutionMap, MergeConflict } from './types.js';
+import type { ConflictResolutionMap, MergeConflict } from './types.js';
 
 export interface ColumnSourceMatch {
-  source: 'base' | 'ours' | 'theirs' | 'extra';
+  /** `'base'`, a branch id, or `'extra'` for a pre-rendered cross-staff combination */
+  source: string;
   extraKey?: string;
   extraResolutions?: ConflictResolutionMap;
 }
@@ -11,44 +12,49 @@ export interface CrossStaffExtraCombo {
   resolutions: ConflictResolutionMap;
 }
 
+type StitchConflict = Pick<
+  MergeConflict,
+  'id' | 'kind' | 'measureIndex' | 'endMeasureIndex'
+> & { options: Array<{ id: string; proposedBy: string[] }> };
+
 /**
- * Normalizes a conflict's selected choice so redundant branch labels map to the same content.
- * (e.g., picking 'theirs' on an 'ours-only' conflict is musically identical to 'base'.)
+ * Normalizes a selected choice to the id of the option whose content it represents
+ * (`'base'` for unknown / non-proposing branches whose content equals base).
  */
-export function effectiveBranchChoice(
-  conflict: Pick<MergeConflict, 'changeType'>,
-  choice: ConflictChoice | undefined
-): ConflictChoice {
-  const c = choice ?? 'base';
-  if (conflict.changeType === 'ours-only' && c === 'theirs') return 'base';
-  if (conflict.changeType === 'theirs-only' && c === 'ours') return 'base';
-  if (conflict.changeType === 'both-identical' && c === 'theirs') return 'ours';
-  return c;
+export function normalizeChoice(
+  conflict: Pick<StitchConflict, 'options'>,
+  choice: string | undefined
+): string {
+  if (!choice || choice === 'base') return 'base';
+  const opt = conflict.options.find((o) => o.id === choice || o.proposedBy.includes(choice));
+  return opt ? opt.id : 'base';
 }
 
-function oursContentChoice(conflict: Pick<MergeConflict, 'changeType'>): ConflictChoice {
-  return conflict.changeType === 'theirs-only' ? 'base' : 'ours';
+/** Option id whose content is what `source` (a whole-score render) shows at this conflict. */
+export function contentChoiceForSource(
+  conflict: Pick<StitchConflict, 'options'>,
+  source: string
+): string {
+  if (source === 'base') return 'base';
+  const opt = conflict.options.find((o) => o.proposedBy.includes(source));
+  return opt ? opt.id : 'base';
 }
 
-function theirsContentChoice(conflict: Pick<MergeConflict, 'changeType'>): ConflictChoice {
-  if (conflict.changeType === 'ours-only') return 'base';
-  if (conflict.changeType === 'both-identical') return 'ours';
-  return 'theirs';
-}
-
-function availableEffectiveChoices(conflict: Pick<MergeConflict, 'changeType'>): ConflictChoice[] {
-  if (conflict.changeType === 'ours-only' || conflict.changeType === 'both-identical') {
-    return ['base', 'ours'];
+/** Branch ids appearing in any conflict option, in first-seen order. */
+export function collectSourceIds(conflicts: Array<Pick<StitchConflict, 'options'>>): string[] {
+  const ids: string[] = [];
+  for (const c of conflicts) {
+    for (const o of c.options) {
+      for (const id of o.proposedBy) if (!ids.includes(id)) ids.push(id);
+    }
   }
-  if (conflict.changeType === 'theirs-only') {
-    return ['base', 'theirs'];
-  }
-  return ['base', 'ours', 'theirs'];
+  return ids;
 }
 
-export function getColumnConflicts<
-  T extends Pick<MergeConflict, 'id' | 'kind' | 'changeType' | 'measureIndex' | 'endMeasureIndex'>,
->(conflicts: T[], measureIndex: number): T[] {
+export function getColumnConflicts<T extends StitchConflict>(
+  conflicts: T[],
+  measureIndex: number
+): T[] {
   return conflicts
     .filter(
       (c) =>
@@ -61,37 +67,27 @@ export function getColumnConflicts<
 }
 
 /**
- * Determines which pre-rendered score layout ('base' | 'ours' | 'theirs' | 'extra')
+ * Determines which pre-rendered whole-score layout (`'base'`, any branch id, or `'extra'`)
  * already contains the 100% exact native MuseScore engraving for ALL staves in a measure column.
  */
 export function resolveColumnSource(
-  columnConflicts: Array<Pick<MergeConflict, 'id' | 'changeType'>>,
-  resolutions: ConflictResolutionMap
+  columnConflicts: Array<Pick<StitchConflict, 'id' | 'options'>>,
+  resolutions: ConflictResolutionMap,
+  sourceIds?: string[]
 ): ColumnSourceMatch {
-  if (columnConflicts.length === 0) {
-    return { source: 'base' };
-  }
+  if (columnConflicts.length === 0) return { source: 'base' };
 
-  const normalized = columnConflicts.map((c) => ({
-    conflict: c,
-    eff: effectiveBranchChoice(c, resolutions[c.id]),
-  }));
+  const sources = sourceIds ?? collectSourceIds(columnConflicts);
+  const eff = columnConflicts.map((c) => ({ c, eff: normalizeChoice(c, resolutions[c.id]) }));
 
-  if (normalized.every((item) => item.eff === 'base')) {
-    return { source: 'base' };
-  }
-  if (normalized.every((item) => item.eff === oursContentChoice(item.conflict))) {
-    return { source: 'ours' };
-  }
-  if (normalized.every((item) => item.eff === theirsContentChoice(item.conflict))) {
-    return { source: 'theirs' };
+  if (eff.every((e) => e.eff === 'base')) return { source: 'base' };
+  for (const s of sources) {
+    if (eff.every((e) => e.eff === contentChoiceForSource(e.c, s))) return { source: s };
   }
 
   const extraResolutions: ConflictResolutionMap = {};
-  for (const item of normalized) {
-    if (item.eff !== 'base') {
-      extraResolutions[item.conflict.id] = item.eff;
-    }
+  for (const e of eff) {
+    if (e.eff !== 'base') extraResolutions[e.c.id] = e.eff;
   }
   return {
     source: 'extra',
@@ -101,16 +97,17 @@ export function resolveColumnSource(
 }
 
 /**
- * Enumerates all cross-staff overlap combinations (measures where >= 2 different staves have
- * overlapping conflicts) that are NOT already covered by Base, Ours, or Theirs alone.
- * Pre-rendering these few extra layouts once in the startup batch makes 100% of horizontal
- * merge combinations exact in 0ms!
+ * Enumerates all cross-staff overlap combinations (measure columns where >= 2 staves have
+ * overlapping conflicts) NOT already covered by Base or any single branch render.
+ * Pre-rendering these few extra layouts once keeps Horizontal mode 0ms for every state.
  */
 export function enumerateCrossStaffExtraCombos(
-  conflicts: MergeConflict[],
+  conflicts: StitchConflict[],
   measureCount: number,
-  maxExtras = 12
+  maxExtras = 16,
+  sourceIds?: string[]
 ): CrossStaffExtraCombo[] {
+  const sources = sourceIds ?? collectSourceIds(conflicts);
   const seenGroups = new Set<string>();
   const extrasByKey = new Map<string, ConflictResolutionMap>();
 
@@ -122,21 +119,18 @@ export function enumerateCrossStaffExtraCombos(
     if (seenGroups.has(groupSig)) continue;
     seenGroups.add(groupSig);
 
-    // Cartesian product over available effective choices for this overlapping column
     let tuples: ConflictResolutionMap[] = [{}];
     for (const c of col) {
       const nextTuples: ConflictResolutionMap[] = [];
-      for (const ch of availableEffectiveChoices(c)) {
-        for (const t of tuples) {
-          nextTuples.push({ ...t, [c.id]: ch });
-        }
+      for (const o of c.options) {
+        for (const t of tuples) nextTuples.push({ ...t, [c.id]: o.id });
       }
       tuples = nextTuples;
-      if (tuples.length > 64) break;
+      if (tuples.length > 256) break;
     }
 
     for (const tuple of tuples) {
-      const match = resolveColumnSource(col, tuple);
+      const match = resolveColumnSource(col, tuple, sources);
       if (match.source === 'extra' && match.extraKey && match.extraResolutions) {
         if (!extrasByKey.has(match.extraKey) && extrasByKey.size < maxExtras) {
           extrasByKey.set(match.extraKey, match.extraResolutions);

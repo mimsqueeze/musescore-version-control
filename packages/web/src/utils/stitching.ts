@@ -7,29 +7,27 @@ import type {
 } from '../types.ts';
 
 export interface ColumnSourceMatch {
-  source: 'base' | 'ours' | 'theirs' | 'extra';
+  /** `'base'`, a branch id, or `'extra'` */
+  source: string;
   extraKey?: string;
 }
 
-export function effectiveBranchChoice(
-  conflict: Pick<MergeConflict, 'changeType'>,
+export function normalizeChoice(
+  conflict: Pick<MergeConflict, 'options'>,
   choice: ConflictChoice | undefined
-): ConflictChoice {
-  const c = choice ?? 'base';
-  if (conflict.changeType === 'ours-only' && c === 'theirs') return 'base';
-  if (conflict.changeType === 'theirs-only' && c === 'ours') return 'base';
-  if (conflict.changeType === 'both-identical' && c === 'theirs') return 'ours';
-  return c;
+): string {
+  if (!choice || choice === 'base') return 'base';
+  const opt = conflict.options.find((o) => o.id === choice || o.proposedBy.includes(choice));
+  return opt ? opt.id : 'base';
 }
 
-function oursContentChoice(conflict: Pick<MergeConflict, 'changeType'>): ConflictChoice {
-  return conflict.changeType === 'theirs-only' ? 'base' : 'ours';
-}
-
-function theirsContentChoice(conflict: Pick<MergeConflict, 'changeType'>): ConflictChoice {
-  if (conflict.changeType === 'ours-only') return 'base';
-  if (conflict.changeType === 'both-identical') return 'ours';
-  return 'theirs';
+export function contentChoiceForSource(
+  conflict: Pick<MergeConflict, 'options'>,
+  source: string
+): string {
+  if (source === 'base') return 'base';
+  const opt = conflict.options.find((o) => o.proposedBy.includes(source));
+  return opt ? opt.id : 'base';
 }
 
 export function getColumnConflicts(
@@ -49,21 +47,21 @@ export function getColumnConflicts(
 
 export function resolveColumnSource(
   columnConflicts: MergeConflict[],
-  resolutions: Record<string, ConflictChoice>
+  resolutions: Record<string, ConflictChoice>,
+  sourceIds: string[]
 ): ColumnSourceMatch {
   if (columnConflicts.length === 0) return { source: 'base' };
 
   const normalized = columnConflicts.map((c) => ({
     conflict: c,
-    eff: effectiveBranchChoice(c, resolutions[c.id]),
+    eff: normalizeChoice(c, resolutions[c.id]),
   }));
 
   if (normalized.every((item) => item.eff === 'base')) return { source: 'base' };
-  if (normalized.every((item) => item.eff === oursContentChoice(item.conflict))) {
-    return { source: 'ours' };
-  }
-  if (normalized.every((item) => item.eff === theirsContentChoice(item.conflict))) {
-    return { source: 'theirs' };
+  for (const s of sourceIds) {
+    if (normalized.every((item) => item.eff === contentChoiceForSource(item.conflict, s))) {
+      return { source: s };
+    }
   }
 
   const extraResolutions: Record<string, ConflictChoice> = {};
@@ -78,13 +76,23 @@ export function resolveColumnSource(
   };
 }
 
+export function getLayoutForSource(
+  bundle: LayoutsBundle,
+  sourceId: string
+): RenderedScoreLayout | null {
+  if (sourceId === 'base') return bundle.base;
+  return bundle.branches[sourceId] ?? null;
+}
+
 export function getLayoutForColumnMatch(
   bundle: LayoutsBundle,
   match: ColumnSourceMatch
 ): { key: string; layout: RenderedScoreLayout } | null {
   if (match.source === 'base') return { key: 'base', layout: bundle.base };
-  if (match.source === 'ours') return { key: 'ours', layout: bundle.ours };
-  if (match.source === 'theirs') return { key: 'theirs', layout: bundle.theirs };
+  if (match.source !== 'extra') {
+    const layout = bundle.branches[match.source];
+    return layout ? { key: match.source, layout } : null;
+  }
   if (match.extraKey && bundle.extras?.[match.extraKey]) {
     return { key: `extra:${match.extraKey}`, layout: bundle.extras[match.extraKey] };
   }
@@ -113,12 +121,13 @@ export interface StitchedContinuousScore {
 
 /**
  * Checks whether every measure column in continuous mode has a pre-rendered exact MuseScore
- * layout in `bundle` (Base / Ours / Theirs / cross-staff extras), enabling 0ms exact stitching.
+ * layout in `bundle` (`base` + 1..N `branches` + cross-staff `extras`), enabling 0ms stitching.
  */
 export function canStitchContinuousExactly(
   bundle: LayoutsBundle | null,
   conflicts: MergeConflict[],
-  resolutions: Record<string, ConflictChoice>
+  resolutions: Record<string, ConflictChoice>,
+  sourceIds: string[]
 ): boolean {
   if (!bundle || bundle.base.pages.length !== 1 || bundle.base.measures.length === 0) {
     return false;
@@ -126,7 +135,7 @@ export function canStitchContinuousExactly(
   const measureCount = bundle.base.measures.length;
   for (let m = 0; m < measureCount; m++) {
     const col = getColumnConflicts(conflicts, m);
-    const match = resolveColumnSource(col, resolutions);
+    const match = resolveColumnSource(col, resolutions, sourceIds);
     if (!getLayoutForColumnMatch(bundle, match)) return false;
   }
   return true;
@@ -134,14 +143,13 @@ export function canStitchContinuousExactly(
 
 /**
  * Builds contiguous full-height vertical column runs across all staves at their native
- * MuseScore widths. Because MuseScore places every barline strictly inside its own measure
- * (`m.x + m.width - 7.5`) and centers RehearsalMarks at `m.x ± 0.1`, placing runs edge-to-edge
- * yields 0ms exact engraving with zero doubled barlines or broken hairpins.
+ * MuseScore widths for 1..N branches.
  */
 export function buildStitchedContinuousScore(
   bundle: LayoutsBundle,
   conflicts: MergeConflict[],
-  resolutions: Record<string, ConflictChoice>
+  resolutions: Record<string, ConflictChoice>,
+  sourceIds: string[]
 ): StitchedContinuousScore | null {
   const basePage = bundle.base.pages[0];
   if (!basePage || bundle.base.measures.length === 0) return null;
@@ -150,7 +158,6 @@ export function buildStitchedContinuousScore(
   const totalHeight = basePage.viewBox.height;
   const baseStaff0Top = bundle.base.measures[0]?.staffBands[0]?.top ?? 0;
 
-  // 1. Resolve source layout for each measure column and merge contiguous runs from the same source
   const rawRuns: Array<{
     sourceKey: string;
     layout: RenderedScoreLayout;
@@ -160,7 +167,7 @@ export function buildStitchedContinuousScore(
 
   for (let m = 0; m < measureCount; m++) {
     const col = getColumnConflicts(conflicts, m);
-    const match = resolveColumnSource(col, resolutions);
+    const match = resolveColumnSource(col, resolutions, sourceIds);
     const resolved = getLayoutForColumnMatch(bundle, match);
     if (!resolved) return null;
 
@@ -177,7 +184,6 @@ export function buildStitchedContinuousScore(
     }
   }
 
-  // 2. Compute exact native horizontal spans & stitched MeasureBoxes
   const runs: StitchedRun[] = [];
   const stitchedMeasures: MeasureBox[] = [];
   let cursorX = 0;
@@ -190,8 +196,6 @@ export function buildStitchedContinuousScore(
     const lastM = srcMeasureMap.get(r.endMeasure);
     if (!srcPage || !firstM || !lastM) return null;
 
-    // First strip includes left margin, instrument labels & opening system bracket/clefs;
-    // Last strip includes final double barline & right page margin.
     const srcX = r.startMeasure === 0 ? srcPage.viewBox.x : firstM.x;
     const srcRight =
       r.endMeasure === measureCount - 1
@@ -235,8 +239,7 @@ export function buildStitchedContinuousScore(
     cursorX += width;
   }
 
-  // Trim excess dead paper below the bottom-most staff while keeping balanced editorial
-  // breathing room (~1250 SVG units) to mirror the top title/header space and frame dynamics/boxes.
+  // Balanced editorial breathing room (~1250 SVG units) below the bottom-most staff
   let maxStaffBottom = 0;
   for (const mb of stitchedMeasures) {
     const lastBand = mb.staffBands[mb.staffBands.length - 1];

@@ -15,8 +15,10 @@ import {
   type XmlElement,
 } from './xml.js';
 import type {
+  BranchMergeInput,
   ConflictResolutionMap,
   MergeConflict,
+  MergeOption,
   MergeResult,
   ReviewChangeType,
 } from './types.js';
@@ -107,33 +109,92 @@ function setHeaderText(doc: XmlDocument, style: string, value: string): void {
   }
 }
 
-function classifyChange(b: string, o: string, t: string): ReviewChangeType | null {
-  if (o === b && t === b) return null;
-  if (o !== b && t === b) return 'ours-only';
-  if (o === b && t !== b) return 'theirs-only';
-  if (o === t) return 'both-identical';
-  return 'conflict';
+interface ItemAnalysis {
+  /** Ids of branches whose content differs from base, in input order */
+  proposers: string[];
+  /** Distinct proposals: each lists the branch ids sharing that exact content */
+  groups: Array<{ key: string; ids: string[] }>;
+  changeType: ReviewChangeType | null;
 }
 
 /**
- * Performs a manual 3-way musical merge across MuseScore Studio .mscx XML documents.
- *
- * No musical or text edits are auto-merged silently:
- * - Starts from Base (source of truth) and surfaces every modified header text, metadata key,
- *   or (staff, measure) as an explicit review item:
- *   - 'ours-only' / 'theirs-only': compare incoming change vs. Base and Accept or Keep Base.
- *   - 'conflict': 3-way choice between Base, Ours, or Theirs.
- * - Ignores volatile <eid> churn via canonical XML comparison.
+ * Compares each branch's content key against the shared base key (strict convergent merge:
+ * every branch is diffed against the same `main` base).
  */
-export function mergeScores(
+function analyzeItem(
+  baseKey: string,
+  branchKeys: Array<{ id: string; key: string }>
+): ItemAnalysis {
+  const proposers: string[] = [];
+  const groups: Array<{ key: string; ids: string[] }> = [];
+  for (const bk of branchKeys) {
+    if (bk.key === baseKey) continue;
+    proposers.push(bk.id);
+    const g = groups.find((x) => x.key === bk.key);
+    if (g) g.ids.push(bk.id);
+    else groups.push({ key: bk.key, ids: [bk.id] });
+  }
+  if (proposers.length === 0) return { proposers, groups, changeType: null };
+  let changeType: ReviewChangeType;
+  if (groups.length > 1) changeType = 'conflict';
+  else if (proposers.length > 1) changeType = 'both-identical';
+  else {
+    const idx = branchKeys.findIndex((b) => b.id === proposers[0]);
+    changeType = idx === 1 ? 'theirs-only' : 'ours-only';
+  }
+  return { proposers, groups, changeType };
+}
+
+function joinLabels(labels: string[]): string {
+  if (labels.length <= 1) return labels[0] ?? '';
+  return labels.slice(0, -1).join(', ') + ' + ' + labels[labels.length - 1];
+}
+
+function chooseText(
+  choice: string | undefined,
+  baseVal: string,
+  branchVals: Map<string, string>
+): string {
+  if (!choice || choice === 'base') return baseVal;
+  return branchVals.get(choice) ?? baseVal;
+}
+
+function describeChange(
+  changeType: ReviewChangeType,
+  proposerCount: number,
+  subject: string,
+  optionLabels: string[],
+  proposerLabels: string[]
+): string {
+  switch (changeType) {
+    case 'conflict':
+      return `${proposerCount === 2 ? 'Both' : 'Multiple'} branches modified ${subject} (choose ${optionLabels
+        .slice(0, -1)
+        .concat(`or ${optionLabels[optionLabels.length - 1]}`)
+        .join(', ')})`;
+    case 'both-identical':
+      return `${proposerCount === 2 ? 'Both' : 'Multiple'} branches proposed the same ${subject}`;
+    default:
+      return `Proposed edit to ${subject} from ${joinLabels(proposerLabels)}`;
+  }
+}
+
+/**
+ * Performs a manual N-way musical merge across MuseScore Studio .mscx documents.
+ *
+ * Strict convergent model: every branch is compared against the SAME shared base (`main`).
+ * No edit is auto-merged silently: every modified header text, metadata key, or
+ * (staff, measure) phrase is surfaced as an explicit review item whose options are the
+ * distinct branch proposals plus the base.
+ */
+export function mergeBranches(
   baseMscx: string,
-  oursMscx: string,
-  theirsMscx: string,
+  branches: BranchMergeInput[],
   resolutions: ConflictResolutionMap = {}
 ): MergeResult {
   const baseDoc = parseMscx(baseMscx);
-  const oursDoc = parseMscx(oursMscx);
-  const theirsDoc = parseMscx(theirsMscx);
+  const branchDocs = branches.map((b) => ({ ...b, doc: parseMscx(b.mscx) }));
+  const labelOf = new Map(branches.map((b) => [b.id, b.label]));
 
   // Output document starts from Base (source of truth) so nothing changes until manually accepted
   const outDoc = parseMscx(baseMscx);
@@ -144,15 +205,30 @@ export function mergeScores(
   const conflicts: MergeConflict[] = [];
   const warnings: string[] = [];
 
-  // 1a. Manual 3-way review for engraved header text (<VBox><Text>: title, subtitle, composer, lyricist)
+  const legacyFields = (
+    picker: (id: string) => { summary: string; xml: string },
+    baseSummary: string,
+    baseXml: string
+  ) => {
+    const first = branches[0] ? picker(branches[0].id) : { summary: '', xml: '' };
+    const second = branches[1] ? picker(branches[1].id) : { summary: '', xml: '' };
+    return {
+      baseSummary,
+      baseXml,
+      oursSummary: first.summary,
+      oursXml: first.xml,
+      theirsSummary: second.summary,
+      theirsXml: second.xml,
+    };
+  };
+
+  // 1a. Manual review for engraved header text (<VBox><Text>: title, subtitle, composer, lyricist)
   const baseHeaders = new Map(extractHeaderTexts(baseDoc).map((h) => [h.style, h]));
-  const oursHeaders = new Map(extractHeaderTexts(oursDoc).map((h) => [h.style, h]));
-  const theirsHeaders = new Map(extractHeaderTexts(theirsDoc).map((h) => [h.style, h]));
-  const allHeaderStyles = new Set([
-    ...baseHeaders.keys(),
-    ...oursHeaders.keys(),
-    ...theirsHeaders.keys(),
-  ]);
+  const branchHeaders = new Map(
+    branchDocs.map((b) => [b.id, new Map(extractHeaderTexts(b.doc).map((h) => [h.style, h]))])
+  );
+  const allHeaderStyles = new Set<string>(baseHeaders.keys());
+  for (const hm of branchHeaders.values()) for (const k of hm.keys()) allHeaderStyles.add(k);
   const handledMetaKeys = new Set<string>();
 
   for (const style of allHeaderStyles) {
@@ -160,116 +236,134 @@ export function mergeScores(
     if (mappedMeta) handledMetaKeys.add(mappedMeta);
 
     const b = baseHeaders.get(style)?.text ?? '';
-    const o = oursHeaders.get(style)?.text ?? '';
-    const t = theirsHeaders.get(style)?.text ?? '';
-    const changeType = classifyChange(b, o, t);
-    if (!changeType) continue;
+    const vals = new Map(
+      branches.map((br) => [br.id, branchHeaders.get(br.id)?.get(style)?.text ?? ''])
+    );
+    const analysis = analyzeItem(
+      b,
+      branches.map((br) => ({ id: br.id, key: vals.get(br.id) ?? '' }))
+    );
+    if (!analysis.changeType) continue;
 
     const label = HEADER_STYLE_LABELS[style] ?? style;
     const conflictId = `text:${style}`;
     const choice = resolutions[conflictId];
 
     if (choice) {
-      const chosenVal = choice === 'theirs' ? t : choice === 'ours' ? o : b;
-      setHeaderText(outDoc, style, chosenVal);
-    } else {
-      const description =
-        changeType === 'conflict'
-          ? `Both branches modified ${label.toLowerCase()} (choose Base, Ours, or Theirs)`
-          : changeType === 'ours-only'
-            ? `Proposed edit to ${label.toLowerCase()} from Ours`
-            : changeType === 'theirs-only'
-              ? `Proposed edit to ${label.toLowerCase()} from Theirs`
-              : `Both branches proposed the same ${label.toLowerCase()}`;
-
-      conflicts.push({
-        id: conflictId,
-        kind: 'text',
-        changeType,
-        textStyle: style,
-        metaKey: mappedMeta,
-        description,
-        baseSummary: b || '(empty)',
-        oursSummary: o || '(empty)',
-        theirsSummary: t || '(empty)',
-        baseXml:
-          baseHeaders.get(style)?.rawXml ??
-          `<Text><style>${style}</style><text>${b}</text></Text>`,
-        oursXml:
-          oursHeaders.get(style)?.rawXml ??
-          `<Text><style>${style}</style><text>${o}</text></Text>`,
-        theirsXml:
-          theirsHeaders.get(style)?.rawXml ??
-          `<Text><style>${style}</style><text>${t}</text></Text>`,
-        warnings: [],
-      });
+      setHeaderText(outDoc, style, chooseText(choice, b, vals));
+      continue;
     }
+
+    const xmlFor = (id: string, text: string) =>
+      branchHeaders.get(id)?.get(style)?.rawXml ??
+      `<Text><style>${style}</style><text>${text}</text></Text>`;
+    const baseXml =
+      baseHeaders.get(style)?.rawXml ?? `<Text><style>${style}</style><text>${b}</text></Text>`;
+
+    const options: MergeOption[] = analysis.groups.map((g) => ({
+      id: g.ids[0],
+      label: joinLabels(g.ids.map((i) => labelOf.get(i) ?? i)),
+      summary: vals.get(g.ids[0]) || '(empty)',
+      xml: xmlFor(g.ids[0], vals.get(g.ids[0]) ?? ''),
+      proposedBy: g.ids,
+    }));
+    options.push({ id: 'base', label: 'Base', summary: b || '(empty)', xml: baseXml, proposedBy: [] });
+
+    conflicts.push({
+      id: conflictId,
+      kind: 'text',
+      changeType: analysis.changeType,
+      options,
+      proposedBy: analysis.proposers,
+      textStyle: style,
+      metaKey: mappedMeta,
+      description: describeChange(
+        analysis.changeType,
+        analysis.proposers.length,
+        label.toLowerCase(),
+        options.map((o) => o.label),
+        analysis.proposers.map((i) => labelOf.get(i) ?? i)
+      ),
+      ...legacyFields(
+        (id) => ({ summary: vals.get(id) || '(empty)', xml: xmlFor(id, vals.get(id) ?? '') }),
+        b || '(empty)',
+        baseXml
+      ),
+      warnings: [],
+    });
   }
 
-  // 1b. Manual 3-way review for remaining score metadata (<metaTag>) not in <VBox>
+  // 1b. Manual review for remaining score metadata (<metaTag>) not in <VBox>
   const baseMeta = extractMetadata(baseDoc);
-  const oursMeta = extractMetadata(oursDoc);
-  const theirsMeta = extractMetadata(theirsDoc);
-  const allMetaKeys = new Set([
-    ...Object.keys(baseMeta),
-    ...Object.keys(oursMeta),
-    ...Object.keys(theirsMeta),
-  ]);
+  const branchMetas = new Map(branchDocs.map((br) => [br.id, extractMetadata(br.doc)]));
+  const allMetaKeys = new Set<string>(Object.keys(baseMeta));
+  for (const m of branchMetas.values()) for (const k of Object.keys(m)) allMetaKeys.add(k);
 
   for (const key of Array.from(allMetaKeys).sort()) {
     if (handledMetaKeys.has(key)) continue;
     const b = baseMeta[key] ?? '';
-    const o = oursMeta[key] ?? '';
-    const t = theirsMeta[key] ?? '';
-    const changeType = classifyChange(b, o, t);
-    if (!changeType) continue;
+    const vals = new Map(branches.map((br) => [br.id, branchMetas.get(br.id)?.[key] ?? '']));
+    const analysis = analyzeItem(
+      b,
+      branches.map((br) => ({ id: br.id, key: vals.get(br.id) ?? '' }))
+    );
+    if (!analysis.changeType) continue;
 
     const conflictId = `metadata:${key}`;
     const choice = resolutions[conflictId];
 
     if (choice) {
-      const chosenVal = choice === 'theirs' ? t : choice === 'ours' ? o : b;
-      setMetadataTag(outDoc, key, chosenVal);
-    } else {
-      const description =
-        changeType === 'conflict'
-          ? `Both branches modified metadata "${key}"`
-          : changeType === 'ours-only'
-            ? `Proposed metadata "${key}" change from Ours`
-            : changeType === 'theirs-only'
-              ? `Proposed metadata "${key}" change from Theirs`
-              : `Both branches set metadata "${key}" identically`;
-
-      conflicts.push({
-        id: conflictId,
-        kind: 'metadata',
-        changeType,
-        metaKey: key,
-        description,
-        baseSummary: b || '(empty)',
-        oursSummary: o || '(empty)',
-        theirsSummary: t || '(empty)',
-        baseXml: `<metaTag name="${key}">${b}</metaTag>`,
-        oursXml: `<metaTag name="${key}">${o}</metaTag>`,
-        theirsXml: `<metaTag name="${key}">${t}</metaTag>`,
-        warnings: [],
-      });
+      setMetadataTag(outDoc, key, chooseText(choice, b, vals));
+      continue;
     }
+
+    const options: MergeOption[] = analysis.groups.map((g) => ({
+      id: g.ids[0],
+      label: joinLabels(g.ids.map((i) => labelOf.get(i) ?? i)),
+      summary: vals.get(g.ids[0]) || '(empty)',
+      xml: `<metaTag name="${key}">${vals.get(g.ids[0]) ?? ''}</metaTag>`,
+      proposedBy: g.ids,
+    }));
+    options.push({
+      id: 'base',
+      label: 'Base',
+      summary: b || '(empty)',
+      xml: `<metaTag name="${key}">${b}</metaTag>`,
+      proposedBy: [],
+    });
+
+    conflicts.push({
+      id: conflictId,
+      kind: 'metadata',
+      changeType: analysis.changeType,
+      options,
+      proposedBy: analysis.proposers,
+      metaKey: key,
+      description: describeChange(
+        analysis.changeType,
+        analysis.proposers.length,
+        `metadata "${key}"`,
+        options.map((o) => o.label),
+        analysis.proposers.map((i) => labelOf.get(i) ?? i)
+      ),
+      ...legacyFields(
+        (id) => ({
+          summary: vals.get(id) || '(empty)',
+          xml: `<metaTag name="${key}">${vals.get(id) ?? ''}</metaTag>`,
+        }),
+        b || '(empty)',
+        `<metaTag name="${key}">${b}</metaTag>`
+      ),
+      warnings: [],
+    });
   }
 
-  // 2. Manual 3-way review across staves & measures
-  const baseStaves = new Map(
-    getScoreStaves(baseDoc).map((s, idx) => [s.getAttribute('id') ?? String(idx + 1), s])
-  );
-  const oursStaves = new Map(
-    getScoreStaves(oursDoc).map((s, idx) => [s.getAttribute('id') ?? String(idx + 1), s])
-  );
-  const theirsStaves = new Map(
-    getScoreStaves(theirsDoc).map((s, idx) => [s.getAttribute('id') ?? String(idx + 1), s])
-  );
-  const outStaves = new Map(
-    getScoreStaves(outDoc).map((s, idx) => [s.getAttribute('id') ?? String(idx + 1), s])
-  );
+  // 2. Manual review across staves & measures
+  const stavesById = (doc: XmlDocument) =>
+    new Map(getScoreStaves(doc).map((s, idx) => [s.getAttribute('id') ?? String(idx + 1), s]));
+  const baseStaves = stavesById(baseDoc);
+  const branchStaves = branchDocs.map((b) => ({ id: b.id, staves: stavesById(b.doc) }));
+  const outStaves = stavesById(outDoc);
 
   let maxMeasureCount = 0;
 
@@ -278,66 +372,83 @@ export function mergeScores(
     const staffName = staffInfo?.displayName ?? `Staff ${staffId}`;
 
     const baseStaffEl = baseStaves.get(staffId);
-    const oursStaffEl = oursStaves.get(staffId);
-    const theirsStaffEl = theirsStaves.get(staffId);
+    const branchStaffEls = branchStaves.map((b) => ({ id: b.id, el: b.staves.get(staffId) }));
 
-    if (!baseStaffEl || !oursStaffEl || !theirsStaffEl) {
+    if (!baseStaffEl || branchStaffEls.some((b) => !b.el)) {
       warnings.push(
-        `Staff "${staffName}" (id=${staffId}) is not present in all three versions; keeping Base.`
+        `Staff "${staffName}" (id=${staffId}) is not present in all versions; keeping Base.`
       );
       continue;
     }
 
     const baseMeasures = getChildElements(baseStaffEl, 'Measure');
-    const oursMeasures = getChildElements(oursStaffEl, 'Measure');
-    const theirsMeasures = getChildElements(theirsStaffEl, 'Measure');
+    const branchMeasures = branchStaffEls.map((b) => ({
+      id: b.id,
+      measures: getChildElements(b.el!, 'Measure'),
+    }));
     const outMeasures = getChildElements(outStaffEl, 'Measure');
 
     const totalMeasures = Math.max(
       baseMeasures.length,
-      oursMeasures.length,
-      theirsMeasures.length
+      ...branchMeasures.map((b) => b.measures.length)
     );
     maxMeasureCount = Math.max(maxMeasureCount, totalMeasures);
 
     interface ChangedMeasureEntry {
       m: number;
       changeType: ReviewChangeType;
+      sig: string;
+      analysis: ItemAnalysis;
+      keys: Map<string, string>;
       bEl?: XmlElement;
-      oEl?: XmlElement;
-      tEl?: XmlElement;
+      els: Map<string, XmlElement | undefined>;
       bSum?: ReturnType<typeof summarizeMeasure>;
-      oSum?: ReturnType<typeof summarizeMeasure>;
-      tSum?: ReturnType<typeof summarizeMeasure>;
+      sums: Map<string, ReturnType<typeof summarizeMeasure> | undefined>;
     }
 
     const changedEntries: ChangedMeasureEntry[] = [];
     for (let m = 0; m < totalMeasures; m++) {
       const bEl = baseMeasures[m];
-      const oEl = oursMeasures[m];
-      const tEl = theirsMeasures[m];
-
       const bSum = bEl ? summarizeMeasure(bEl, staffId, m) : undefined;
-      const oSum = oEl ? summarizeMeasure(oEl, staffId, m) : undefined;
-      const tSum = tEl ? summarizeMeasure(tEl, staffId, m) : undefined;
-
       const bCan = bSum?.canonicalXml ?? '__MISSING__';
-      const oCan = oSum?.canonicalXml ?? '__MISSING__';
-      const tCan = tSum?.canonicalXml ?? '__MISSING__';
 
-      const changeType = classifyChange(bCan, oCan, tCan);
-      if (!changeType) continue;
+      const els = new Map<string, XmlElement | undefined>();
+      const sums = new Map<string, ReturnType<typeof summarizeMeasure> | undefined>();
+      const keys = new Map<string, string>();
+      for (const bm of branchMeasures) {
+        const el = bm.measures[m];
+        const sum = el ? summarizeMeasure(el, staffId, m) : undefined;
+        els.set(bm.id, el);
+        sums.set(bm.id, sum);
+        keys.set(bm.id, sum?.canonicalXml ?? '__MISSING__');
+      }
 
-      changedEntries.push({ m, changeType, bEl, oEl, tEl, bSum, oSum, tSum });
+      const analysis = analyzeItem(
+        bCan,
+        branches.map((br) => ({ id: br.id, key: keys.get(br.id) ?? '__MISSING__' }))
+      );
+      if (!analysis.changeType) continue;
+
+      changedEntries.push({
+        m,
+        changeType: analysis.changeType,
+        sig: `${analysis.changeType}|${analysis.proposers.join(',')}`,
+        analysis,
+        keys,
+        bEl,
+        els,
+        bSum,
+        sums,
+      });
     }
 
-    // Coalesce contiguous measures with the same changeType into a single musical phrase
+    // Coalesce contiguous measures with the same change signature into a single musical phrase
     const groups: ChangedMeasureEntry[][] = [];
     for (const entry of changedEntries) {
       const lastGroup = groups[groups.length - 1];
       if (
         lastGroup &&
-        lastGroup[0].changeType === entry.changeType &&
+        lastGroup[0].sig === entry.sig &&
         lastGroup[lastGroup.length - 1].m === entry.m - 1
       ) {
         lastGroup.push(entry);
@@ -358,7 +469,9 @@ export function mergeScores(
       if (choice) {
         for (const item of group) {
           const chosenEl =
-            choice === 'theirs' ? item.tEl : choice === 'ours' ? item.oEl : item.bEl;
+            !choice || choice === 'base' || !item.els.has(choice)
+              ? item.bEl
+              : item.els.get(choice);
           if (chosenEl && outMeasures[item.m]) {
             const imported = cloneIntoDoc(outDoc, chosenEl);
             outStaffEl.replaceChild(imported, outMeasures[item.m]);
@@ -371,70 +484,101 @@ export function mergeScores(
             outStaffEl.removeChild(outMeasures[item.m]);
           }
         }
-      } else {
-        const hasSpanner = group.some(
-          (item) =>
-            (item.bEl && hasCrossMeasureSpanner(item.bEl, item.m, first.m, last.m)) ||
-            (item.oEl && hasCrossMeasureSpanner(item.oEl, item.m, first.m, last.m)) ||
-            (item.tEl && hasCrossMeasureSpanner(item.tEl, item.m, first.m, last.m))
-        );
-        const conflictWarnings = hasSpanner
-          ? [
-              'Contains a cross-measure spanner (slur, tie, or hairpin). Verify adjacent barlines after resolving.',
-            ]
-          : [];
-
-        const rangeLabel = isPhrase
-          ? `${group.length}-bar phrase (mm. ${first.m + 1}–${last.m + 1})`
-          : `measure ${first.m + 1}`;
-
-        const description =
-          first.changeType === 'conflict'
-            ? `Both branches edited ${staffName} ${rangeLabel}`
-            : first.changeType === 'ours-only'
-              ? `Proposed edit to ${staffName} ${rangeLabel}`
-              : first.changeType === 'theirs-only'
-                ? `Proposed edit to ${staffName} ${rangeLabel}`
-                : `Both branches made the same edit to ${staffName} ${rangeLabel}`;
-
-        const summarizeGroup = (
-          picker: (item: ChangedMeasureEntry) => ReturnType<typeof summarizeMeasure> | undefined,
-          fallback: string
-        ) => {
-          if (!isPhrase) return picker(first)?.notesSummary ?? fallback;
-          const preview = group
-            .slice(0, 2)
-            .map((it) => `m.${it.m + 1}: ${picker(it)?.notesSummary ?? fallback}`)
-            .join('  ·  ');
-          return group.length > 2 ? `${preview}  (+${group.length - 2} more bars)` : preview;
-        };
-
-        conflicts.push({
-          id: conflictId,
-          kind: 'measure',
-          changeType: first.changeType,
-          staffId,
-          staffName,
-          measureIndex: first.m,
-          measureNumber: first.m + 1,
-          endMeasureIndex: last.m,
-          endMeasureNumber: last.m + 1,
-          description,
-          baseSummary: summarizeGroup((it) => it.bSum, '(measure absent)'),
-          oursSummary: summarizeGroup((it) => it.oSum, '(measure removed)'),
-          theirsSummary: summarizeGroup((it) => it.tSum, '(measure removed)'),
-          baseXml: group.map((it) => (it.bEl ? serializeNode(it.bEl) : '')).join('\n'),
-          oursXml: group.map((it) => (it.oEl ? serializeNode(it.oEl) : '')).join('\n'),
-          theirsXml: group.map((it) => (it.tEl ? serializeNode(it.tEl) : '')).join('\n'),
-          warnings: conflictWarnings,
-        });
+        continue;
       }
+
+      const hasSpanner = group.some(
+        (item) =>
+          (item.bEl && hasCrossMeasureSpanner(item.bEl, item.m, first.m, last.m)) ||
+          [...item.els.values()].some(
+            (el) => el && hasCrossMeasureSpanner(el, item.m, first.m, last.m)
+          )
+      );
+      const conflictWarnings = hasSpanner
+        ? [
+            'Contains a cross-measure spanner (slur, tie, or hairpin). Verify adjacent barlines after resolving.',
+          ]
+        : [];
+
+      const rangeLabel = isPhrase
+        ? `${group.length}-bar phrase (mm. ${first.m + 1}–${last.m + 1})`
+        : `measure ${first.m + 1}`;
+
+      const summarizeGroup = (
+        picker: (item: ChangedMeasureEntry) => ReturnType<typeof summarizeMeasure> | undefined,
+        fallback: string
+      ) => {
+        if (!isPhrase) return picker(first)?.notesSummary ?? fallback;
+        const preview = group
+          .slice(0, 2)
+          .map((it) => `m.${it.m + 1}: ${picker(it)?.notesSummary ?? fallback}`)
+          .join('  ·  ');
+        return group.length > 2 ? `${preview}  (+${group.length - 2} more bars)` : preview;
+      };
+      const xmlForBranch = (id: string) =>
+        group.map((it) => (it.els.get(id) ? serializeNode(it.els.get(id)!) : '')).join('\n');
+      const summaryForBranch = (id: string) =>
+        summarizeGroup((it) => it.sums.get(id), '(measure removed)');
+
+      // Partition proposers whose content is identical across every measure in the phrase
+      const optionGroups: Array<{ sig: string; ids: string[] }> = [];
+      for (const pid of first.analysis.proposers) {
+        const sig = group.map((it) => it.keys.get(pid)).join('\u0001');
+        const og = optionGroups.find((x) => x.sig === sig);
+        if (og) og.ids.push(pid);
+        else optionGroups.push({ sig, ids: [pid] });
+      }
+      const options: MergeOption[] = optionGroups.map((og) => ({
+        id: og.ids[0],
+        label: joinLabels(og.ids.map((i) => labelOf.get(i) ?? i)),
+        summary: summaryForBranch(og.ids[0]),
+        xml: xmlForBranch(og.ids[0]),
+        proposedBy: og.ids,
+      }));
+      options.push({
+        id: 'base',
+        label: 'Base',
+        summary: summarizeGroup((it) => it.bSum, '(measure absent)'),
+        xml: group.map((it) => (it.bEl ? serializeNode(it.bEl) : '')).join('\n'),
+        proposedBy: [],
+      });
+
+      const changeType: ReviewChangeType =
+        optionGroups.length > 1 ? 'conflict' : first.changeType === 'conflict' ? 'both-identical' : first.changeType;
+      const description = describeChange(
+        changeType,
+        first.analysis.proposers.length,
+        `${staffName} ${rangeLabel}`,
+        options.map((o) => o.label),
+        first.analysis.proposers.map((i) => labelOf.get(i) ?? i)
+      );
+
+      conflicts.push({
+        id: conflictId,
+        kind: 'measure',
+        changeType,
+        options,
+        proposedBy: first.analysis.proposers,
+        staffId,
+        staffName,
+        measureIndex: first.m,
+        measureNumber: first.m + 1,
+        endMeasureIndex: last.m,
+        endMeasureNumber: last.m + 1,
+        description,
+        ...legacyFields(
+          (id) => ({ summary: summaryForBranch(id), xml: xmlForBranch(id) }),
+          summarizeGroup((it) => it.bSum, '(measure absent)'),
+          group.map((it) => (it.bEl ? serializeNode(it.bEl) : '')).join('\n')
+        ),
+        warnings: conflictWarnings,
+      });
     }
   }
 
   // Order conflicts chronologically through the score:
-  // 1) Header text (Title, Composer, ...) -> 2) Metadata -> 3) Measures by starting measure
-  // ascending (tie-breaking top-to-bottom by staff order, then shorter phrase first).
+  // 1) Header text -> 2) Metadata -> 3) Measures by starting measure ascending
+  // (tie-breaking top-to-bottom by staff order, then shorter phrase first).
   const staffOrder = new Map(staves.map((s, idx) => [s.id, idx]));
   const kindRank = (kind: MergeConflict['kind']) =>
     kind === 'text' ? 0 : kind === 'metadata' ? 1 : 2;
@@ -463,5 +607,25 @@ export function mergeScores(
     warnings,
     staves,
     measureCount: maxMeasureCount,
+    branches: branches.map((b) => ({ id: b.id, label: b.label })),
   };
+}
+
+/**
+ * Backwards-compatible 3-way merge: `main`/base plus two branches (`ours`, `theirs`).
+ */
+export function mergeScores(
+  baseMscx: string,
+  oursMscx: string,
+  theirsMscx: string,
+  resolutions: ConflictResolutionMap = {}
+): MergeResult {
+  return mergeBranches(
+    baseMscx,
+    [
+      { id: 'ours', label: 'Ours', mscx: oursMscx },
+      { id: 'theirs', label: 'Theirs', mscx: theirsMscx },
+    ],
+    resolutions
+  );
 }

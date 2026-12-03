@@ -57,7 +57,11 @@ export interface ScoreDiffResult {
   totalMeasuresTarget: number;
 }
 
-export type ConflictChoice = 'ours' | 'theirs' | 'base';
+/**
+ * Identifier of the chosen option: `'base'` (main / original) or the id of a branch input
+ * (e.g. `'ours'`, `'theirs'`, `'branch:work/alice'`).
+ */
+export type ConflictChoice = string;
 
 export type ReviewChangeType =
   | 'ours-only'
@@ -65,11 +69,36 @@ export type ReviewChangeType =
   | 'both-identical'
   | 'conflict';
 
+/** One branch participating in an N-way merge against a shared base (`main`). */
+export interface BranchMergeInput {
+  /** Stable option id, e.g. "ours" or "branch:work/alice" */
+  id: string;
+  /** Display label in UI cards & score overlays, e.g. "Alice" */
+  label: string;
+  /** Current MSCX XML on this branch */
+  mscx: string;
+}
+
+/** One selectable choice for a conflict (a distinct proposal or the base). */
+export interface MergeOption {
+  /** `'base'` or the id of the first branch proposing this content */
+  id: string;
+  label: string;
+  summary: string;
+  xml: string;
+  /** Ids of every branch proposing this exact content (empty for the base option) */
+  proposedBy: string[];
+}
+
 export interface MergeConflict {
   id: string;
   kind: 'measure' | 'text' | 'metadata';
   /** Whether only one collaborator changed this item or both changed it (3-way conflict) */
   changeType: ReviewChangeType;
+  /** Selectable choices: distinct branch proposals first, `'base'` last */
+  options: MergeOption[];
+  /** Ids of all branches that changed this item relative to base */
+  proposedBy: string[];
   staffId?: string;
   staffName?: string;
   measureIndex?: number;
@@ -99,6 +128,8 @@ export interface MergeResult {
   warnings: string[];
   staves: StaffInfo[];
   measureCount: number;
+  /** Branches that participated in this merge, in input order */
+  branches: Array<{ id: string; label: string }>;
 }
 
 export type ConflictResolutionMap = Record<string, ConflictChoice>;

@@ -5,7 +5,9 @@ import {
   buildStitchedContinuousScore,
   type StitchedContinuousScore,
 } from '../utils/stitching.ts';
+import { BASE_ACCENT, getBranchAccent } from '../utils/palette.ts';
 import type {
+  BranchDescriptor,
   ConflictChoice,
   HeaderTextBox,
   LayoutsBundle,
@@ -29,11 +31,11 @@ interface InteractiveScoreCanvasProps {
   zoom: number;
   onZoomChange: (nextZoom: number) => void;
   staves: StaffInfo[];
+  branches: BranchDescriptor[];
+  baseLabel: string;
   conflicts: MergeConflict[];
   resolutions: Record<string, ConflictChoice>;
   selectedConflictId: string | null;
-  oursLabel: string;
-  theirsLabel: string;
   isDark: boolean;
   museScoreAvailable: boolean;
   onSelectConflict: (conflictId: string) => void;
@@ -43,52 +45,67 @@ function getBoxVisuals(
   conflict: MergeConflict,
   choice: ConflictChoice | undefined,
   targetLabel: string,
-  oursLabel: string,
-  theirsLabel: string
+  branches: BranchDescriptor[],
+  baseLabel: string
 ) {
-  const oursTag = oursLabel.toUpperCase();
-  const theirsTag = theirsLabel.toUpperCase();
+  const branchIdxOf = (id: string) => branches.findIndex((b) => b.id === id);
+  const labelOf = (id: string) => {
+    if (id === 'base') return baseLabel.toUpperCase();
+    const opt = conflict.options.find((o) => o.id === id);
+    if (opt) return opt.label.toUpperCase();
+    const br = branches.find((b) => b.id === id);
+    return (br?.label ?? id).toUpperCase();
+  };
 
-  let fill = 'rgba(217, 119, 6, 0.13)';
-  let stroke = '#b45309';
-  let badgeBg = '#92400e';
-  let badgeText = `3-WAY · ${targetLabel}`;
-
-  if (!choice) {
-    if (conflict.changeType === 'ours-only') {
-      fill = 'rgba(79, 70, 229, 0.10)';
-      stroke = '#4338ca';
-      badgeBg = '#3730a3';
-      badgeText = `${oursTag} · ${targetLabel}`;
-    } else if (conflict.changeType === 'theirs-only') {
-      fill = 'rgba(13, 148, 136, 0.11)';
-      stroke = '#0f766e';
-      badgeBg = '#115e59';
-      badgeText = `${theirsTag} · ${targetLabel}`;
-    } else if (conflict.changeType === 'both-identical') {
-      fill = 'rgba(147, 51, 234, 0.10)';
-      stroke = '#7e22ce';
-      badgeBg = '#6b21a8';
-      badgeText = `REVIEW · ${targetLabel}`;
+  if (choice) {
+    if (choice === 'base') {
+      return {
+        fill: BASE_ACCENT.svgFillChosen,
+        stroke: BASE_ACCENT.svgStroke,
+        badgeBg: BASE_ACCENT.svgBadgeBg,
+        badgeText: `✓ ${baseLabel.toUpperCase()} · ${targetLabel}`,
+      };
     }
-  } else if (choice === 'ours') {
-    fill = 'rgba(79, 70, 229, 0.06)';
-    stroke = '#4338ca';
-    badgeBg = '#3730a3';
-    badgeText = `✓ ${oursTag} · ${targetLabel}`;
-  } else if (choice === 'theirs') {
-    fill = 'rgba(13, 148, 136, 0.07)';
-    stroke = '#0f766e';
-    badgeBg = '#115e59';
-    badgeText = `✓ ${theirsTag} · ${targetLabel}`;
-  } else if (choice === 'base') {
-    fill = 'rgba(120, 113, 108, 0.07)';
-    stroke = '#57534e';
-    badgeBg = '#44403c';
-    badgeText = `✓ BASE · ${targetLabel}`;
+    const idx = branchIdxOf(choice);
+    const accent = getBranchAccent(idx >= 0 ? idx : 0);
+    return {
+      fill: accent.svgFillChosen,
+      stroke: accent.svgStroke,
+      badgeBg: accent.svgBadgeBg,
+      badgeText: `✓ ${labelOf(choice)} · ${targetLabel}`,
+    };
   }
 
-  return { fill, stroke, badgeBg, badgeText };
+  // Unresolved conflict styling
+  const nonBaseOpts = conflict.options.filter((o) => o.id !== 'base');
+  if (nonBaseOpts.length > 1) {
+    const wayTag = `${nonBaseOpts.length + 1}-WAY`;
+    return {
+      fill: 'rgba(217, 119, 6, 0.13)',
+      stroke: '#b45309',
+      badgeBg: '#92400e',
+      badgeText: `${wayTag} · ${targetLabel}`,
+    };
+  }
+
+  if (conflict.changeType === 'both-identical') {
+    return {
+      fill: 'rgba(147, 51, 234, 0.10)',
+      stroke: '#7e22ce',
+      badgeBg: '#6b21a8',
+      badgeText: `SHARED · ${targetLabel}`,
+    };
+  }
+
+  const sole = nonBaseOpts[0];
+  const idx = sole ? branchIdxOf(sole.id) : 0;
+  const accent = getBranchAccent(idx >= 0 ? idx : 0);
+  return {
+    fill: accent.svgFillIdle,
+    stroke: accent.svgStroke,
+    badgeBg: accent.svgBadgeBg,
+    badgeText: `${sole ? sole.label.toUpperCase() : 'CHANGE'} · ${targetLabel}`,
+  };
 }
 
 export function InteractiveScoreCanvas({
@@ -100,11 +117,11 @@ export function InteractiveScoreCanvas({
   zoom,
   onZoomChange,
   staves,
+  branches,
+  baseLabel,
   conflicts,
   resolutions,
   selectedConflictId,
-  oursLabel,
-  theirsLabel,
   isDark,
   museScoreAvailable,
   onSelectConflict,
@@ -117,6 +134,7 @@ export function InteractiveScoreCanvas({
   zoomRef.current = zoom;
 
   const isContinuous = layoutMode === 'continuous';
+  const branchIds = useMemo(() => branches.map((b) => b.id), [branches]);
 
   // Pre-extract inner SVG markup once per bundle load (0ms work on subsequent conflict clicks)
   const pageInners = useMemo(() => {
@@ -125,15 +143,24 @@ export function InteractiveScoreCanvas({
     if (bundle.base.pages[0]) {
       continuousBySource.set('base', extractSvgInnerMarkup(bundle.base.pages[0].svg, true, false));
     }
-    if (bundle.ours.pages[0]) {
-      continuousBySource.set('ours', extractSvgInnerMarkup(bundle.ours.pages[0].svg, true, false));
-    }
-    if (bundle.theirs.pages[0]) {
-      continuousBySource.set(
-        'theirs',
-        extractSvgInnerMarkup(bundle.theirs.pages[0].svg, true, false)
+
+    const branchTextById = new Map<string, string[]>();
+    const branchMeasuresById = new Map<string, string[]>();
+
+    for (const [bid, layout] of Object.entries(bundle.branches)) {
+      if (layout.pages[0]) {
+        continuousBySource.set(bid, extractSvgInnerMarkup(layout.pages[0].svg, true, false));
+      }
+      branchTextById.set(
+        bid,
+        layout.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false))
+      );
+      branchMeasuresById.set(
+        bid,
+        layout.pages.map((p) => extractSvgInnerMarkup(p.svg, true, true))
       );
     }
+
     if (bundle.extras) {
       for (const [k, layout] of Object.entries(bundle.extras)) {
         if (layout.pages[0]) {
@@ -147,10 +174,8 @@ export function InteractiveScoreCanvas({
 
     return {
       base: bundle.base.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false)),
-      oursText: bundle.ours.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false)),
-      theirsText: bundle.theirs.pages.map((p) => extractSvgInnerMarkup(p.svg, true, false)),
-      oursMeasures: bundle.ours.pages.map((p) => extractSvgInnerMarkup(p.svg, true, true)),
-      theirsMeasures: bundle.theirs.pages.map((p) => extractSvgInnerMarkup(p.svg, true, true)),
+      branchTextById,
+      branchMeasuresById,
       continuousBySource,
     };
   }, [bundle]);
@@ -158,8 +183,8 @@ export function InteractiveScoreCanvas({
   // 0ms exact vertical-column stitched horizontal score (when in continuous mode & all columns covered)
   const stitched = useMemo(() => {
     if (!isContinuous || !bundle || exactLayout) return null;
-    return buildStitchedContinuousScore(bundle, conflicts, resolutions);
-  }, [isContinuous, bundle, exactLayout, conflicts, resolutions]);
+    return buildStitchedContinuousScore(bundle, conflicts, resolutions, branchIds);
+  }, [isContinuous, bundle, exactLayout, conflicts, resolutions, branchIds]);
   stitchedRef.current = stitched;
 
   // Display exact natively re-engraved layout when ready; otherwise show Base + 0ms clean patches
@@ -184,7 +209,6 @@ export function InteractiveScoreCanvas({
   }, [zoom]);
 
   // Intercept Ctrl+Wheel / trackpad pinch & Ctrl+/-/0 inside the sheet music box
-  // so zooming scales ONLY the sheet music canvas (toward the cursor!) without zooming the browser page
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -195,7 +219,6 @@ export function InteractiveScoreCanvas({
       e.stopPropagation();
 
       const oldZoom = zoomRef.current;
-      // Smooth proportional zoom factor (works cleanly for both discrete mouse wheel & trackpad pinch)
       const factor = Math.exp(-e.deltaY * 0.0022);
       const nextZoom = Math.min(
         MAX_SCORE_ZOOM,
@@ -280,7 +303,6 @@ export function InteractiveScoreCanvas({
       return;
     }
 
-    // Page mode: locate the conflict's target page & exact staff band vertically (and horizontally if zoomed)
     const raf = window.requestAnimationFrame(() => {
       const layout = displayLayoutRef.current ?? bundle.base;
       let targetPage = 0;
@@ -380,17 +402,17 @@ export function InteractiveScoreCanvas({
             displayLayout.headerTexts.map((h) => [h.style, h])
           );
 
-          const measureMaps: Record<ConflictChoice, Map<number, MeasureBox>> = {
-            base: new Map(bundle.base.measures.map((m) => [m.measureIndex, m])),
-            ours: new Map(bundle.ours.measures.map((m) => [m.measureIndex, m])),
-            theirs: new Map(bundle.theirs.measures.map((m) => [m.measureIndex, m])),
-          };
+          const measureMaps = new Map<string, Map<number, MeasureBox>>();
+          measureMaps.set('base', new Map(bundle.base.measures.map((m) => [m.measureIndex, m])));
+          for (const [bid, layout] of Object.entries(bundle.branches)) {
+            measureMaps.set(bid, new Map(layout.measures.map((m) => [m.measureIndex, m])));
+          }
 
-          const headerMaps: Record<ConflictChoice, Map<string, HeaderTextBox>> = {
-            base: new Map(bundle.base.headerTexts.map((h) => [h.style, h])),
-            ours: new Map(bundle.ours.headerTexts.map((h) => [h.style, h])),
-            theirs: new Map(bundle.theirs.headerTexts.map((h) => [h.style, h])),
-          };
+          const headerMaps = new Map<string, Map<string, HeaderTextBox>>();
+          headerMaps.set('base', new Map(bundle.base.headerTexts.map((h) => [h.style, h])));
+          for (const [bid, layout] of Object.entries(bundle.branches)) {
+            headerMaps.set(bid, new Map(layout.headerTexts.map((h) => [h.style, h])));
+          }
 
           const measureConflicts = conflicts.filter(
             (c) =>
@@ -425,12 +447,8 @@ export function InteractiveScoreCanvas({
             };
           }
 
-          function getSingleMeasureRect(
-            version: ConflictChoice,
-            measureIndex: number,
-            staffId: string
-          ) {
-            return buildRectFromMeasureBox(measureMaps[version].get(measureIndex), staffId);
+          function getSingleMeasureRect(version: string, measureIndex: number, staffId: string) {
+            return buildRectFromMeasureBox(measureMaps.get(version)?.get(measureIndex), staffId);
           }
 
           function getDisplayMeasureRect(measureIndex: number, staffId: string) {
@@ -463,25 +481,15 @@ export function InteractiveScoreCanvas({
                 const vb = useStitched
                   ? { x: 0, y: 0, width: stitched!.totalWidth, height: stitched!.totalHeight }
                   : page.viewBox;
-                // Keep musical notation scale consistent (~0.075 px/SVG unit at 100% zoom)
-                // so trimming excess blank bottom paper makes the card tighter without zooming notes up
                 const continuousScale = 0.075 * zoom;
-                const continuousHeightPx = Math.max(
-                  260,
-                  Math.round(vb.height * continuousScale)
-                );
-                const continuousWidthPx = Math.max(
-                  640,
-                  Math.round(vb.width * continuousScale)
-                );
+                const continuousHeightPx = Math.max(260, Math.round(vb.height * continuousScale));
+                const continuousWidthPx = Math.max(640, Math.round(vb.width * continuousScale));
                 const pageWidthPx = Math.round(920 * zoom);
 
-                const firstStripHeaderVer: ConflictChoice =
-                  stitched?.firstStripSourceKey === 'ours'
-                    ? 'ours'
-                    : stitched?.firstStripSourceKey === 'theirs'
-                      ? 'theirs'
-                      : 'base';
+                const firstStripHeaderVer =
+                  stitched && bundle.branches[stitched.firstStripSourceKey]
+                    ? stitched.firstStripSourceKey
+                    : 'base';
                 const topStaffTopY = stitched?.measures[0]?.staffBands[0]?.top ?? 1800;
 
                 return (
@@ -502,9 +510,6 @@ export function InteractiveScoreCanvas({
                         : { width: `${pageWidthPx}px`, maxWidth: 'none' }),
                     }}
                   >
-                    {/* Base Sheet Music Layer:
-                        - Stitched Horizontal Mode: 0ms exact native vertical-column strips edge-to-edge
-                        - Page Mode / Exact Fallback: tinted full-page MuseScore SVG */}
                     {useStitched ? (
                       <svg
                         viewBox={`0 0 ${vb.width} ${vb.height}`}
@@ -519,8 +524,6 @@ export function InteractiveScoreCanvas({
                           fill={ARCHIVAL_PAPER}
                         />
                         {stitched!.runs.map((run, rIdx) => {
-                          // Add 1.5 SVG-unit (~0.03px) right bleed on non-final runs to prevent
-                          // subpixel anti-aliasing hairline gaps across the 5 horizontal staff lines
                           const bleed = rIdx < stitched!.runs.length - 1 ? 1.5 : 0;
                           const renderW = run.width + bleed;
                           return (
@@ -542,8 +545,10 @@ export function InteractiveScoreCanvas({
                           const activeVer = effectiveVersionFor(conflict);
                           if (activeVer === firstStripHeaderVer) return null;
 
-                          const stripBox = headerMaps[firstStripHeaderVer].get(conflict.textStyle!);
-                          const srcBox = headerMaps[activeVer].get(conflict.textStyle!);
+                          const stripBox = headerMaps
+                            .get(firstStripHeaderVer)
+                            ?.get(conflict.textStyle!);
+                          const srcBox = headerMaps.get(activeVer)?.get(conflict.textStyle!);
                           if (!stripBox || !srcBox) return null;
 
                           const bandTop = Math.max(0, Math.min(stripBox.y, srcBox.y) - 100);
@@ -600,15 +605,15 @@ export function InteractiveScoreCanvas({
                       className="pointer-events-none absolute inset-0 h-full w-full"
                       preserveAspectRatio="xMidYMid meet"
                     >
-                      {/* 1. Optimistic 0ms Patched Header Texts (skipped in stitched or exact mode) */}
+                      {/* 1. Optimistic 0ms Patched Header Texts */}
                       {!useStitched &&
                         !usingExactLayout &&
                         textConflicts.map((conflict) => {
                           const activeVer = effectiveVersionFor(conflict);
                           if (activeVer === 'base') return null;
 
-                          const baseBox = headerMaps.base.get(conflict.textStyle!);
-                          const srcBox = headerMaps[activeVer].get(conflict.textStyle!);
+                          const baseBox = headerMaps.get('base')?.get(conflict.textStyle!);
+                          const srcBox = headerMaps.get(activeVer)?.get(conflict.textStyle!);
                           if (!baseBox || !srcBox || baseBox.page !== page.page) return null;
 
                           const bandTop = Math.min(baseBox.y, srcBox.y) - 110;
@@ -622,9 +627,7 @@ export function InteractiveScoreCanvas({
                           );
                           const bandW = Math.max(100, bandRight - bandX);
                           const srcInner =
-                            activeVer === 'ours'
-                              ? pageInners.oursText[srcBox.page] ?? ''
-                              : pageInners.theirsText[srcBox.page] ?? '';
+                            pageInners.branchTextById.get(activeVer)?.[srcBox.page] ?? '';
 
                           return (
                             <g key={`patch-text-${conflict.id}`}>
@@ -647,7 +650,7 @@ export function InteractiveScoreCanvas({
                           );
                         })}
 
-                      {/* 2. Optimistic 0ms Patched Measures (skipped in stitched or exact mode) */}
+                      {/* 2. Optimistic 0ms Patched Measures */}
                       {!useStitched &&
                         !usingExactLayout &&
                         measureConflicts.map((conflict) => {
@@ -660,9 +663,7 @@ export function InteractiveScoreCanvas({
                             if (!dst || !src || dst.page !== page.page) return null;
 
                             const srcInner =
-                              activeVer === 'ours'
-                                ? pageInners.oursMeasures[src.page] ?? ''
-                                : pageInners.theirsMeasures[src.page] ?? '';
+                              pageInners.branchMeasuresById.get(activeVer)?.[src.page] ?? '';
                             const lineGap = (dst.staffBottom - dst.staffTop) / 4;
                             const staffLineYs = [0, 1, 2, 3, 4].map(
                               (i) => dst.staffTop + i * lineGap
@@ -707,8 +708,8 @@ export function InteractiveScoreCanvas({
                         const activeVer = effectiveVersionFor(conflict);
                         const box = usingExactLayout
                           ? activeHeaderMap.get(conflict.textStyle!)
-                          : headerMaps[activeVer].get(conflict.textStyle!) ??
-                            headerMaps.base.get(conflict.textStyle!);
+                          : headerMaps.get(activeVer)?.get(conflict.textStyle!) ??
+                            headerMaps.get('base')?.get(conflict.textStyle!);
                         if (!box || box.page !== page.page) return null;
 
                         const choice = resolutions[conflict.id];
@@ -718,8 +719,8 @@ export function InteractiveScoreCanvas({
                           conflict,
                           choice,
                           labelName,
-                          oursLabel,
-                          theirsLabel
+                          branches,
+                          baseLabel
                         );
 
                         const padX = 160;
@@ -787,8 +788,8 @@ export function InteractiveScoreCanvas({
                           conflict,
                           choice,
                           rangeTag,
-                          oursLabel,
-                          theirsLabel
+                          branches,
+                          baseLabel
                         );
 
                         const rectsOnPage = indices

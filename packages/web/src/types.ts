@@ -1,4 +1,4 @@
-export type ConflictChoice = 'ours' | 'theirs' | 'base';
+export type ConflictChoice = string;
 
 export type ReviewChangeType =
   | 'ours-only'
@@ -13,10 +13,25 @@ export interface StaffInfo {
   displayName: string;
 }
 
+export interface BranchDescriptor {
+  id: string;
+  label: string;
+}
+
+export interface MergeOption {
+  id: string;
+  label: string;
+  summary: string;
+  xml: string;
+  proposedBy: string[];
+}
+
 export interface MergeConflict {
   id: string;
   kind: 'measure' | 'text' | 'metadata';
   changeType: ReviewChangeType;
+  options: MergeOption[];
+  proposedBy: string[];
   staffId?: string;
   staffName?: string;
   measureIndex?: number;
@@ -73,16 +88,19 @@ export interface RenderedScoreLayout {
 
 export interface LayoutsBundle {
   base: RenderedScoreLayout;
-  ours: RenderedScoreLayout;
-  theirs: RenderedScoreLayout;
+  /** Rendered layouts keyed by branch id (e.g. 'ours', 'theirs', 'branch:work/alice') */
+  branches: Record<string, RenderedScoreLayout>;
   /** Pre-rendered cross-staff overlap layouts for 0ms exact horizontal vertical-column stitching */
   extras?: Record<string, RenderedScoreLayout>;
 }
 
 export interface MergeSessionState {
+  sessionId: string;
+  projectId: string | null;
   scoreName: string;
-  oursLabel: string;
-  theirsLabel: string;
+  baseLabel: string;
+  branches: BranchDescriptor[];
+  finalizeMode: 'export' | 'publish';
   museScoreAvailable: boolean;
   museScoreBin: string | null;
   staves: StaffInfo[];
@@ -92,4 +110,65 @@ export interface MergeSessionState {
   resolutions: Record<string, ConflictChoice>;
   remainingConflicts: number;
   savedOutputPath: string | null;
+}
+
+// ---------------- Project Hub Types ----------------
+
+export type SyncStatusKind = 'idle' | 'synced' | 'saving' | 'pushing' | 'offline-queued' | 'error';
+
+export interface ProjectSyncStatus {
+  kind: SyncStatusKind;
+  message: string;
+  updatedAt: string;
+}
+
+export interface HubBranchInfo {
+  name: string;
+  label: string;
+  owner: string;
+  kind: 'personal' | 'draft';
+  isCurrent: boolean;
+  aheadOfMain: number;
+  behindMain: number;
+  lastCommitHash: string;
+  lastCommitMessage: string;
+  lastCommitAt: string;
+  changeSummaries: string[];
+}
+
+export interface HubCommitInfo {
+  hash: string;
+  message: string;
+  author: string;
+  date: string;
+}
+
+export interface HubProjectSummary {
+  id: string;
+  name: string;
+  scoreFilename: string;
+  repoPath: string;
+  remoteUrl: string | null;
+  currentBranch: string;
+  watching: boolean;
+  syncStatus: ProjectSyncStatus;
+  activeUnmergedCount: number;
+  hasMainUpdate: boolean;
+}
+
+export interface HubProjectDetails extends HubProjectSummary {
+  mainHeadHash: string;
+  activeBranches: HubBranchInfo[];
+  allBranches: HubBranchInfo[];
+  canQuickPublish: boolean;
+  quickPublishBranch: string | null;
+  mainHistory: HubCommitInfo[];
+}
+
+export interface HubStatusResponse {
+  username: string;
+  ghAuthenticated: boolean;
+  museScoreAvailable: boolean;
+  workspaceDir: string;
+  projects: HubProjectSummary[];
 }

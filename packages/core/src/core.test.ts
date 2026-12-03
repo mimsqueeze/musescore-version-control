@@ -6,6 +6,7 @@ import {
   enumerateCrossStaffExtraCombos,
   formatXml,
   getColumnConflicts,
+  mergeBranches,
   mergeScores,
   packMscz,
   resolveColumnSource,
@@ -395,5 +396,77 @@ describe('musescore-vcs core', () => {
       'staff-1:m-3',
       'staff-2:m-3',
     ]);
+  });
+
+  it('merges a single branch against main (2 options) and N branches (N+1 options)', () => {
+    const mk = (pitch: number, tpc: number, title = 'T') =>
+      makeScore({
+        title,
+        violinMeasures: [measure(quarterNote(pitch, tpc), true)],
+        celloMeasures: [measure(wholeRest, true)],
+      });
+    const base = mk(60, 14);
+    const alice = mk(62, 16);
+    const bob = mk(65, 13);
+    const charlie = mk(67, 15);
+    const aliceTwin = mk(62, 16);
+
+    const one = mergeBranches(base, [{ id: 'branch:work/alice', label: 'Alice', mscx: alice }]);
+    expect(one.conflicts).toHaveLength(1);
+    expect(one.conflicts[0].options.map((o) => o.id)).toEqual(['branch:work/alice', 'base']);
+
+    const three = mergeBranches(base, [
+      { id: 'a', label: 'Alice', mscx: alice },
+      { id: 'b', label: 'Bob', mscx: bob },
+      { id: 'c', label: 'Charlie', mscx: charlie },
+    ]);
+    expect(three.conflicts).toHaveLength(1);
+    expect(three.conflicts[0].options.map((o) => o.id)).toEqual(['a', 'b', 'c', 'base']);
+    expect(three.conflicts[0].changeType).toBe('conflict');
+
+    const merged = mergeBranches(
+      base,
+      [
+        { id: 'a', label: 'Alice', mscx: alice },
+        { id: 'b', label: 'Bob', mscx: bob },
+        { id: 'c', label: 'Charlie', mscx: charlie },
+      ],
+      { 'staff-1:m-1': 'c' }
+    );
+    expect(merged.status).toBe('clean');
+    expect(merged.mergedMscx).toContain('<pitch>67</pitch>');
+
+    const dedup = mergeBranches(base, [
+      { id: 'a', label: 'Alice', mscx: alice },
+      { id: 'b', label: 'Bob', mscx: bob },
+      { id: 'a2', label: 'Alice 2', mscx: aliceTwin },
+    ]);
+    expect(dedup.conflicts[0].options.map((o) => o.id)).toEqual(['a', 'b', 'base']);
+    expect(dedup.conflicts[0].options[0].proposedBy).toEqual(['a', 'a2']);
+  });
+
+  it('resolves horizontal column sources across N branches', () => {
+    const mk = (v1: string, c: string) =>
+      makeScore({
+        violinMeasures: [measure(v1, true)],
+        celloMeasures: [measure(c, true)],
+      });
+    const base = mk(quarterNote(60, 14), wholeRest);
+    const a = mk(quarterNote(62, 16), quarterNote(48, 14));
+    const b = mk(quarterNote(65, 13), wholeRest);
+    const c = mk(quarterNote(60, 14), quarterNote(50, 16));
+    const res = mergeBranches(base, [
+      { id: 'a', label: 'A', mscx: a },
+      { id: 'b', label: 'B', mscx: b },
+      { id: 'c', label: 'C', mscx: c },
+    ]);
+    const col = getColumnConflicts(res.conflicts, 0);
+    expect(col).toHaveLength(2);
+    const ids = col.map((x) => x.id);
+    const [v, cl] = ids;
+    expect(resolveColumnSource(col, { [v]: 'b', [cl]: 'base' }, ['a', 'b', 'c']).source).toBe('b');
+    expect(resolveColumnSource(col, { [v]: 'a', [cl]: 'a' }, ['a', 'b', 'c']).source).toBe('a');
+    expect(resolveColumnSource(col, { [v]: 'b', [cl]: 'c' }, ['a', 'b', 'c']).source).toBe('extra');
+    expect(enumerateCrossStaffExtraCombos(res.conflicts, 1).length).toBeGreaterThan(0);
   });
 });

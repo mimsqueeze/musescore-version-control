@@ -11,13 +11,15 @@ import {
   unpackScoreToWorkspace,
 } from './repo.js';
 import { startResolverServer } from './server.js';
+import { startHubServer } from './hub-server.js';
 
 function printHelp(): void {
   console.log(`
 musescore-vcs (msvcs) - Semantic Git VCS & Visual Merge Resolver for MuseScore Studio
 
 Commands:
-  msvcs demo [--port 4173]                  Launch interactive demo with sample Violin/Cello conflicts
+  msvcs hub [--port 4173]                   Launch Project Hub & automatic Ctrl+S syncing server
+  msvcs demo [--port 4173]                  Launch interactive demo with 32-bar String Quartet conflicts
   msvcs unpack <score.mscz>                 Unpack & canonicalize .mscz into <name>.msvcs/ for Git
   msvcs pack <name.msvcs> [out.mscz]        Repack <name>.msvcs/ back into a MuseScore Studio .mscz
   msvcs save <score.mscz> -m "<message>"    Unpack, stage, and commit score changes to Git
@@ -39,6 +41,20 @@ async function main(): Promise<void> {
     return;
   }
 
+  if (cmd === 'hub') {
+    const port = Number(getFlag(args, '--port') ?? '4173');
+    const { url, workspace } = await startHubServer(port);
+    const identity = await workspace.getIdentity();
+    const cfg = await workspace.loadConfig();
+    console.log(`\n  MuseScore Version Control — Project Hub`);
+    console.log(`  Open in browser: ${url}`);
+    console.log(`  Workspace dir:   ${cfg.workspaceDir}`);
+    console.log(
+      `  Collaborator:    ${identity.username}${identity.ghAuthenticated ? ' (GitHub CLI connected)' : ' (local Git)'}\n`
+    );
+    return;
+  }
+
   if (cmd === 'demo') {
     const port = Number(getFlag(args, '--port') ?? '4173');
     const demo = createDemoScenario();
@@ -46,13 +62,15 @@ async function main(): Promise<void> {
     const { url } = await startResolverServer(
       {
         scoreName: demo.scoreName,
-        oursLabel: demo.oursLabel,
-        theirsLabel: demo.theirsLabel,
+        baseLabel: 'Base',
         baseMscx: demo.baseMscx,
-        oursMscx: demo.oursMscx,
-        theirsMscx: demo.theirsMscx,
+        branches: [
+          { id: 'ours', label: demo.oursLabel, mscx: demo.oursMscx },
+          { id: 'theirs', label: demo.theirsLabel, mscx: demo.theirsMscx },
+        ],
         resolutions: {},
         outputPath: outPath,
+        finalizeMode: 'export',
       },
       port
     );
@@ -133,13 +151,15 @@ async function main(): Promise<void> {
     const { url } = await startResolverServer(
       {
         scoreName: path.basename(scorePath),
-        oursLabel: ctx.oursBranch,
-        theirsLabel: ctx.theirsBranch,
+        baseLabel: 'Base',
         baseMscx: ctx.baseMscx,
-        oursMscx: ctx.oursMscx,
-        theirsMscx: ctx.theirsMscx,
+        branches: [
+          { id: 'ours', label: ctx.oursBranch, mscx: ctx.oursMscx },
+          { id: 'theirs', label: ctx.theirsBranch, mscx: ctx.theirsMscx },
+        ],
         resolutions: {},
         outputPath: scorePath,
+        finalizeMode: 'export',
         onFinalize: async (_mergedMscx, resolutions) => {
           const done = await finalizeGitMerge(ctx, resolutions);
           return done.outputScorePath;
